@@ -215,6 +215,7 @@ object TripDetector {
                 val photos = MediaRepo.forTrip(context, t).filterNot { it.isVideo }
                 val step = maxOf(1, photos.size / 30)
                 val pts = photos.filterIndexed { i, _ -> i % step == 0 }.mapNotNull { MediaRepo.location(context, it) }
+                    .ifEmpty { t.track.map { LatLng(it.lat, it.lng) } } // photos untagged: use where the phone was
                 if (pts.isEmpty()) {
                     Store.updateTrip(t.id) { it.copy(geoChecked = true) }
                     return@forEach
@@ -225,17 +226,22 @@ object TripDetector {
                 val (city, country) = Places.cityCountry(context, LatLng(lat, lng))
                 if (country == null) return@forEach // probably offline; try again next time
                 Store.updateTrip(t.id) {
-                    it.copy(centerLat = lat, centerLng = lng, city = city, country = country, geoChecked = true)
+                    if (it.placeManual) it
+                    else it.copy(centerLat = lat, centerLng = lng, city = city, country = country, geoChecked = true,
+                        name = if (it.autoName && city != null) "$city Trip" else it.name,
+                        autoName = if (city != null) false else it.autoName)
                 }
             }
     }
 
     /** Give trips started by "you left home" a real name once they contain photos. */
     fun refreshAutoNames(context: Context) {
-        Store.state.value.trips.filter { it.autoName }.forEach { t ->
+        // Finished trips get named by refreshTripGeo; this keeps running trips' names fresh.
+        Store.state.value.trips.filter { it.autoName && it.isRunning() }.forEach { t ->
             val pts = MediaRepo.forTrip(context, t)
                 .filterNot { it.isVideo }.takeLast(30)
                 .mapNotNull { MediaRepo.location(context, it) }
+                .ifEmpty { t.track.takeLast(30).map { LatLng(it.lat, it.lng) } }
             if (pts.isNotEmpty()) {
                 val name = tripName(context, pts)
                 if (name != "Trip") Store.updateTrip(t.id) { it.copy(name = name, autoName = false) }

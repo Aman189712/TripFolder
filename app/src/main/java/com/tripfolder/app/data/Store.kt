@@ -10,6 +10,9 @@ import java.io.File
 import java.util.UUID
 
 /** FOLDER = a hand-made folder with no dates; it only holds photos the user added. */
+/** Where the phone was at a moment during a trip (recorded by the app, not from photos). */
+data class TrackPoint(val ms: Long, val lat: Double, val lng: Double)
+
 enum class TripSource { MANUAL, LEFT_HOME, PHOTOS, PAST, FOLDER, SCHEDULED }
 
 /**
@@ -35,6 +38,9 @@ data class Trip(
     val city: String? = null,
     val country: String? = null,
     val geoChecked: Boolean = false,
+    val placeManual: Boolean = false,              // the user picked the place themselves
+    val dayPlaces: Map<String, String> = emptyMap(), // "2026-12-14" -> place typed by the user
+    val track: List<TrackPoint> = emptyList(),
 ) {
     val isActive get() = endMs == null
     val isFolder get() = source == TripSource.FOLDER
@@ -117,6 +123,11 @@ object Store {
         it.copy(included = it.included - ids.toSet(), excluded = it.excluded + ids)
     }
 
+    /** Records where the phone is, on every trip running right now. Keeps the last 1,000 points. */
+    fun addTrackPoint(p: TrackPoint) = update { s ->
+        s.copy(trips = s.trips.map { t -> if (t.isRunning(p.ms)) t.copy(track = (t.track + p).takeLast(1000)) else t })
+    }
+
     fun deleteTrip(id: String) = update { s -> s.copy(trips = s.trips.filterNot { it.id == id }) }
 
     /** "Not a trip" on a suggestion: remove it and never suggest that range again. */
@@ -153,6 +164,9 @@ object Store {
                     t.city?.let { put("city", it) }
                     t.country?.let { put("country", it) }
                     put("geoChecked", t.geoChecked)
+                    put("placeManual", t.placeManual)
+                    put("dayPlaces", JSONObject().apply { t.dayPlaces.forEach { (k, v) -> put(k, v) } })
+                    put("track", JSONArray().apply { t.track.forEach { p -> put(JSONArray().put(p.ms).put(p.lat).put(p.lng)) } })
                 })
             }
         })
@@ -184,6 +198,11 @@ object Store {
                 city = t.optString("city").ifBlank { null },
                 country = t.optString("country").ifBlank { null },
                 geoChecked = t.optBoolean("geoChecked"),
+                placeManual = t.optBoolean("placeManual"),
+                dayPlaces = (t.optJSONObject("dayPlaces") ?: JSONObject()).let { n -> n.keys().asSequence().associateWith { n.getString(it) } },
+                track = (t.optJSONArray("track") ?: JSONArray()).let { a ->
+                    (0 until a.length()).map { i -> a.getJSONArray(i).let { p -> TrackPoint(p.getLong(0), p.getDouble(1), p.getDouble(2)) } }
+                },
             )
         }
         return AppState(

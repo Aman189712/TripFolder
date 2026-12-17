@@ -128,6 +128,14 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                     .mapNotNull { MediaRepo.location(context, it) }
                     .mapNotNull { Places.area(context, it) }
                     .firstOrNull()
+                    ?: run {
+                        // Photos have no location: use where the phone was that day, if the app recorded it.
+                        val zone = ZoneId.systemDefault()
+                        val pts = trip.track.filter {
+                            Instant.ofEpochMilli(it.ms - DAY_CUTOFF_MS).atZone(zone).toLocalDate() == day.date
+                        }
+                        pts.getOrNull(pts.size / 2)?.let { Places.area(context, com.tripfolder.app.media.LatLng(it.lat, it.lng)) }
+                    }
                 if (name != null) places[day.key] = name
             }
         }
@@ -147,6 +155,7 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     var zipProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var highlightsOpen by remember { mutableStateOf(false) }
+    var placeOpen by remember { mutableStateOf(false) }
 
     BackHandler(enabled = selecting) { selected.clear() }
 
@@ -199,6 +208,10 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                             })
                             DropdownMenuItem(text = { Text(if (trip.isFolder) "Rename folder" else "Rename trip") },
                                 onClick = { menu = false; renamingTrip = true })
+                            if (!trip.isFolder) DropdownMenuItem(
+                                text = { Text(if (trip.city == null) "Set where this trip was" else "Change place (${trip.city})") },
+                                onClick = { menu = false; placeOpen = true },
+                            )
                             DropdownMenuItem(
                                 text = { Text("Make highlights (collage or video)") },
                                 onClick = { menu = false; highlightsOpen = true },
@@ -246,6 +259,22 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (!trip.isFolder && trip.city == null && !trip.isRunning()) {
+                        item(key = "where", span = { GridItemSpan(maxLineSpan) }) {
+                            androidx.compose.material3.Card(
+                                Modifier.fillMaxWidth().padding(8.dp),
+                                colors = androidx.compose.material3.CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Where was this trip?", style = MaterialTheme.typography.titleMedium)
+                                    Text("These photos don't say where they were taken. Add the place to name the trip and put it on your map.",
+                                        style = MaterialTheme.typography.bodyMedium)
+                                    Button(onClick = { placeOpen = true }) { Text("Add place") }
+                                }
+                            }
+                        }
+                    }
                     days.forEach { day ->
                         item(key = "h" + day.key, span = { GridItemSpan(maxLineSpan) }) {
                             DayHeader(
@@ -253,7 +282,7 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                                 isFolder = trip.isFolder,
                                 customName = trip.dayNames[day.key],
                                 note = trip.notes[day.key],
-                                place = places[day.key],
+                                place = trip.dayPlaces[day.key] ?: places[day.key],
                                 onRename = { renamingDay = day },
                                 onShare = { Sharer.shareOriginals(context, day.media, "Day ${day.number}") },
                             )
@@ -306,10 +335,12 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
             title = if (trip.isFolder) day.date.format(headerDateYear) else "Day ${day.number} · ${day.date.format(headerDate)}",
             name = trip.dayNames[day.key] ?: "",
             note = trip.notes[day.key] ?: "",
+            place = trip.dayPlaces[day.key] ?: "",
             onDismiss = { renamingDay = null },
-        ) { name, note ->
+        ) { name, note, place ->
             Store.updateTrip(trip.id) {
                 it.copy(
+                    dayPlaces = if (place.isBlank()) it.dayPlaces - day.key else it.dayPlaces + (day.key to place),
                     dayNames = if (name.isBlank()) it.dayNames - day.key else it.dayNames + (day.key to name),
                     notes = if (note.isBlank()) it.notes - day.key else it.notes + (day.key to note),
                 )
@@ -357,6 +388,12 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
             }) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+    )
+
+    if (placeOpen) PlaceDialog(
+        title = "Where was ${trip.name}?",
+        onDismiss = { placeOpen = false },
+        onPick = { a -> setTripPlace(trip, a); placeOpen = false },
     )
 
     if (highlightsOpen) HighlightsDialog(trip, media.orEmpty(), onDismiss = { highlightsOpen = false })
@@ -431,8 +468,9 @@ private fun DayHeader(
 }
 
 @Composable
-private fun DayDialog(title: String, name: String, note: String, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+private fun DayDialog(title: String, name: String, note: String, place: String, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
     var n by remember { mutableStateOf(name) }
+    var p by remember { mutableStateOf(place) }
     var t by remember { mutableStateOf(note) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -441,12 +479,14 @@ private fun DayDialog(title: String, name: String, note: String, onDismiss: () -
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(n, { n = it }, singleLine = true, label = { Text("Name this day") },
                     placeholder = { Text("e.g. Beach day") })
+                OutlinedTextField(p, { p = it }, singleLine = true, label = { Text("Place") },
+                    placeholder = { Text("e.g. Baga Beach, Old Manali") })
                 OutlinedTextField(t, { t = it }, label = { Text("Journal note") },
                     placeholder = { Text("What did you do? What will you remember?") },
                     minLines = 4, maxLines = 10)
             }
         },
-        confirmButton = { Button(onClick = { onSave(n.trim(), t.trim()) }) { Text("Save") } },
+        confirmButton = { Button(onClick = { onSave(n.trim(), t.trim(), p.trim()) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

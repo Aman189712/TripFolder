@@ -14,6 +14,7 @@ class TripApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         Store.init(this)
         Notifier.createChannel(this)
+        com.tripfolder.app.geo.TrackWorker.schedule(this)
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

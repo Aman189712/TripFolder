@@ -92,6 +92,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
     var showAddPast by remember { mutableStateOf(false) }
     var showPlan by remember { mutableStateOf(false) }
     var planName by remember { mutableStateOf<String?>(null) }
+    var placeFor by remember { mutableStateOf<Trip?>(null) }
     var tipHidden by remember { mutableStateOf(false) }
     var tagsMissing by remember { mutableStateOf(false) }
     val locationOff = remember(resumes) { !Perms.location(context) }
@@ -271,7 +272,10 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
                         fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
                 }
                 items(suggested, key = { it.id }) { t ->
-                    SuggestionCard(t, summaries[t.id], onOpen = { onOpenTrip(t.id) })
+                    SuggestionCard(t, summaries[t.id], onOpen = { onOpenTrip(t.id) }, onConfirm = {
+                        Store.updateTrip(t.id) { it.copy(suggested = false, autoName = true) }
+                        if (t.city == null) placeFor = t // photos don't say where: ask
+                    })
                 }
                 if (past.isNotEmpty()) item {
                     Text("Your trips", style = MaterialTheme.typography.titleLarge,
@@ -294,6 +298,14 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
             }
             item { Spacer(Modifier.padding(40.dp)) }
         }
+    }
+
+    placeFor?.let { t ->
+        PlaceDialog(
+            title = "Great! Where did you go?",
+            onDismiss = { placeFor = null },
+            onPick = { a -> setTripPlace(t, a); placeFor = null },
+        )
     }
 
     if (showPlan) PlanTripDialog(
@@ -404,7 +416,7 @@ fun dateRange(t: Trip): String {
 
 
 @Composable
-private fun SuggestionCard(t: Trip, summary: TripSummary?, onOpen: () -> Unit) {
+private fun SuggestionCard(t: Trip, summary: TripSummary?, onOpen: () -> Unit, onConfirm: () -> Unit) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
         Row(Modifier.clickable(onClick = onOpen).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -422,7 +434,7 @@ private fun SuggestionCard(t: Trip, summary: TripSummary?, onOpen: () -> Unit) {
             }
         }
         Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { Store.updateTrip(t.id) { it.copy(suggested = false, autoName = true) } }) { Text("Yes, a trip") }
+            Button(onClick = onConfirm) { Text("Yes, a trip") }
             OutlinedButton(onClick = { Store.dismissSuggestion(t) }) { Text("Not a trip") }
         }
     }
