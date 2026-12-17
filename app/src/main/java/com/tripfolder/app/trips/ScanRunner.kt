@@ -10,7 +10,12 @@ import kotlinx.coroutines.launch
 
 /** Runs the past-trip scan outside any one screen, so leaving a screen doesn't cancel it. */
 object ScanRunner {
-    data class Progress(val done: Int, val total: Int, val finished: Boolean = false, val found: Int = 0)
+    data class Progress(
+        val done: Int,
+        val total: Int,
+        val finished: Boolean = false,
+        val result: TripDetector.ScanResult? = null,
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _progress = MutableStateFlow<Progress?>(null)
@@ -21,13 +26,13 @@ object ScanRunner {
         val app = context.applicationContext
         _progress.value = Progress(0, 0)
         scope.launch {
-            val found = runCatching {
+            val result = runCatching {
                 TripDetector.scanPastTrips(app) { d, t -> _progress.value = Progress(d, t) }
-            }.getOrDefault(0)
+            }.getOrNull()
             // Home may have just been worked out from photos; watch for leaving it.
             com.tripfolder.app.geo.HomeGeofence.register(app)
             val last = _progress.value
-            _progress.value = Progress(last?.total ?: 0, last?.total ?: 0, finished = true, found = found)
+            _progress.value = Progress(last?.total ?: 0, last?.total ?: 0, finished = true, result = result)
         }
     }
 

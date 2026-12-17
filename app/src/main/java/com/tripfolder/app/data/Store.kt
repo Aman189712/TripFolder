@@ -25,6 +25,7 @@ data class Trip(
     val dayNames: Map<String, String> = emptyMap(), // "2026-12-14" -> "Beach day"
     val excluded: Set<Long> = emptySet(),          // MediaStore ids removed by the user
     val autoName: Boolean = false,                 // name will be replaced by the place once photos exist
+    val suggested: Boolean = false,                // found from photo bursts; user must confirm
 ) {
     val isActive get() = endMs == null
 }
@@ -37,6 +38,7 @@ data class AppState(
     val pastScanDone: Boolean = false,
     val awayPromptSnoozedUntil: Long = 0,
     val trips: List<Trip> = emptyList(),
+    val dismissed: Set<String> = emptySet(),       // "start-end" of suggestions the user said weren't trips
 ) {
     val activeTrip get() = trips.firstOrNull { it.isActive }
 }
@@ -88,12 +90,18 @@ object Store {
 
     fun deleteTrip(id: String) = update { s -> s.copy(trips = s.trips.filterNot { it.id == id }) }
 
+    /** "Not a trip" on a suggestion: remove it and never suggest that range again. */
+    fun dismissSuggestion(t: Trip) = update { s ->
+        s.copy(trips = s.trips.filterNot { it.id == t.id }, dismissed = s.dismissed + "${t.startMs}-${t.endMs}")
+    }
+
     // ---- JSON ----
 
     private fun encode(s: AppState) = JSONObject().apply {
         put("onboarded", s.onboarded)
         put("pastScanDone", s.pastScanDone)
         put("awayPromptSnoozedUntil", s.awayPromptSnoozedUntil)
+        put("dismissed", JSONArray().apply { s.dismissed.forEach { put(it) } })
         s.home?.let { h ->
             put("home", JSONObject().put("lat", h.lat).put("lng", h.lng).put("label", h.label ?: ""))
         }
@@ -108,6 +116,7 @@ object Store {
                     put("dayNames", JSONObject().apply { t.dayNames.forEach { (k, v) -> put(k, v) } })
                     put("excluded", JSONArray().apply { t.excluded.forEach { put(it) } })
                     put("autoName", t.autoName)
+                    put("suggested", t.suggested)
                 })
             }
         })
@@ -131,6 +140,7 @@ object Store {
                 dayNames = names.keys().asSequence().associateWith { names.getString(it) },
                 excluded = (0 until excl.length()).map { excl.getLong(it) }.toSet(),
                 autoName = t.optBoolean("autoName"),
+                suggested = t.optBoolean("suggested"),
             )
         }
         return AppState(
@@ -139,6 +149,7 @@ object Store {
             pastScanDone = o.optBoolean("pastScanDone"),
             awayPromptSnoozedUntil = o.optLong("awayPromptSnoozedUntil"),
             trips = trips,
+            dismissed = (o.optJSONArray("dismissed") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) }.toSet() },
         )
     }
 }

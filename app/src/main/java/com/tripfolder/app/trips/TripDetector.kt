@@ -48,11 +48,16 @@ object TripDetector {
         return LatLng(pts.map { it.at.lat }.average(), pts.map { it.at.lng }.average())
     }
 
+    data class ScanResult(val found: Int, val suggested: Int, val photosWithLocation: Int, val photos: Int)
+
     /**
-     * One pass over the whole library: read GPS from every photo, work out home if
-     * needed, then group runs of "away" photos into trips.
+     * One pass over the whole library.
+     *  1. Photos with GPS: runs of photos taken far from home become trips.
+     *  2. Everything else: days with far more photos than usual become
+     *     "Did you travel on these dates?" suggestions. This works with no
+     *     location data at all.
      */
-    suspend fun scanPastTrips(context: Context, onProgress: (done: Int, total: Int) -> Unit): Int {
+    suspend fun scanPastTrips(context: Context, onProgress: (done: Int, total: Int) -> Unit): ScanResult {
         val photos = MediaRepo.allPhotos(context)
         val located = ArrayList<Located>()
         photos.forEachIndexed { i, m ->
@@ -62,41 +67,96 @@ object TripDetector {
         onProgress(photos.size, photos.size)
 
         var home = Store.state.value.home
-        if (home == null) {
-            val guess = inferHome(located) ?: return 0
-            home = Home(guess.lat, guess.lng, Places.city(context, guess))
-            Store.update { it.copy(home = home) }
-        }
-        val homePt = LatLng(home.lat, home.lng)
-
-        val groups = mutableListOf<MutableList<Located>>()
-        var current = mutableListOf<Located>()
-        for (p in located) {
-            val away = distanceKm(p.at, homePt) > AWAY_KM
-            val last = current.lastOrNull()
-            if (!away || (last != null && p.media.takenMs - last.media.takenMs > MAX_GAP_MS)) {
-                if (current.isNotEmpty()) groups += current
-                current = mutableListOf()
+        if (home == null && located.size >= 20) {
+            inferHome(located)?.let { guess ->
+                home = Home(guess.lat, guess.lng, Places.city(context, guess))
+                Store.update { it.copy(home = home) }
             }
-            if (away) current += p
         }
-        if (current.isNotEmpty()) groups += current
 
-        val existing = Store.state.value.trips
-        val newTrips = groups
-            .filter { it.size >= MIN_PHOTOS }
-            .map { g -> g.first().media.takenMs - PAD_MS to g.last().media.takenMs + PAD_MS to g }
-            .filter { (range, _) -> existing.none { overlaps(it, range.first, range.second) } }
-            .map { (range, g) ->
-                Trip(
-                    name = tripName(context, g.map { it.at }),
-                    startMs = range.first,
-                    endMs = range.second,
-                    source = TripSource.PAST,
-                )
+        val state = Store.state.value
+        val taken = state.trips.map { it.startMs to (it.endMs ?: Long.MAX_VALUE) }.toMutableList()
+        fun free(a: Long, b: Long) = taken.none { (s, e) -> s < b && a < e } && "$a-$b" !in state.dismissed
+
+        // 1. GPS trips.
+        val gpsTrips = ArrayList<Trip>()
+        home?.let { h ->
+            val homePt = LatLng(h.lat, h.lng)
+            val groups = mutableListOf<MutableList<Located>>()
+            var current = mutableListOf<Located>()
+            for (p in located) {
+                val away = distanceKm(p.at, homePt) > AWAY_KM
+                val last = current.lastOrNull()
+                if (!away || (last != null && p.media.takenMs - last.media.takenMs > MAX_GAP_MS)) {
+                    if (current.isNotEmpty()) groups += current
+                    current = mutableListOf()
+                }
+                if (away) current += p
             }
-        Store.update { s -> s.copy(trips = s.trips + newTrips, pastScanDone = true) }
-        return newTrips.size
+            if (current.isNotEmpty()) groups += current
+            groups.filter { it.size >= MIN_PHOTOS }.forEach { g ->
+                val a = g.first().media.takenMs - PAD_MS
+                val b = g.last().media.takenMs + PAD_MS
+                if (free(a, b)) {
+                    gpsTrips += Trip(name = tripName(context, g.map { it.at }), startMs = a, endMs = b, source = TripSource.PAST)
+                    taken += a to b
+                }
+            }
+        }
+
+        // 2. Photo-burst suggestions.
+        val homePt = home?.let { LatLng(it.lat, it.lng) }
+        val locById = located.associate { it.media.id to it.at }
+        val suggestions = burstRanges(photos).mapNotNull { (a, b) ->
+            if (!free(a, b)) return@mapNotNull null
+            // If location tags in this burst say "at home", it was an event at home, not a trip.
+            if (homePt != null) {
+                val pts = photos.filter { it.takenMs in a..b }.mapNotNull { locById[it.id] }
+                if (pts.size >= 3 && pts.count { distanceKm(it, homePt) <= AWAY_KM } * 2 > pts.size) return@mapNotNull null
+            }
+            taken += a to b
+            Trip(name = "Trip · ${rangeLabel(a, b)}", startMs = a, endMs = b, source = TripSource.PAST, suggested = true)
+        }
+
+        Store.update { s -> s.copy(trips = s.trips + gpsTrips + suggestions, pastScanDone = true) }
+        return ScanResult(gpsTrips.size, suggestions.size, located.size, photos.size)
+    }
+
+    /** Photos taken before 4 a.m. count as the day before. */
+    private fun dayOf(ms: Long) = Instant.ofEpochMilli(ms - 4 * 3600_000L).atZone(ZoneId.systemDefault()).toLocalDate()
+
+    /**
+     * Days where the user took far more photos than on a normal day, merged into
+     * ranges (a one-day quiet gap is allowed inside a trip).
+     */
+    fun burstRanges(photos: List<Media>): List<Pair<Long, Long>> {
+        val byDay = photos.groupBy { dayOf(it.takenMs) }
+        if (byDay.size < 7) return emptyList() // not enough history to know what "normal" is
+        val sorted = byDay.values.map { it.size }.sorted()
+        val median = sorted[sorted.size / 2]
+        val threshold = maxOf(15, median * 3)
+        val hot = byDay.filter { it.value.size >= threshold }.keys.sorted()
+
+        val ranges = mutableListOf<MutableList<java.time.LocalDate>>()
+        for (d in hot) {
+            val last = ranges.lastOrNull()?.last()
+            if (last != null && java.time.temporal.ChronoUnit.DAYS.between(last, d) <= 2) ranges.last() += d
+            else ranges += mutableListOf(d)
+        }
+        return ranges
+            .filter { r -> r.size >= 2 || byDay.getValue(r.first()).size >= 40 }
+            .map { r ->
+                val inRange = r.first()..r.last()
+                val media = byDay.filterKeys { it in inRange }.values.flatten()
+                media.minOf { it.takenMs } - PAD_MS to media.maxOf { it.takenMs } + PAD_MS
+            }
+    }
+
+    fun rangeLabel(a: Long, b: Long): String {
+        val f = java.time.format.DateTimeFormatter.ofPattern("d MMM")
+        val fy = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy")
+        val da = dayOf(a + PAD_MS); val db = dayOf(b - PAD_MS)
+        return if (da == db) da.format(fy) else "${da.format(f)} – ${db.format(fy)}"
     }
 
     private fun overlaps(t: Trip, start: Long, end: Long): Boolean {

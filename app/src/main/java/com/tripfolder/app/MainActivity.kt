@@ -13,7 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.tripfolder.app.data.Store
 import com.tripfolder.app.ui.HomeScreen
-import com.tripfolder.app.ui.OnboardingScreen
+import com.tripfolder.app.ui.SetupScreen
 import com.tripfolder.app.ui.TripFolderTheme
 import com.tripfolder.app.ui.TripScreen
 
@@ -30,9 +30,15 @@ class MainActivity : ComponentActivity() {
 private fun AppRoot() {
     val state by Store.state.collectAsState()
     var openTripId by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
 
     if (!state.onboarded) {
-        OnboardingScreen()
+        SetupScreen()
+        return
+    }
+    if (settingsOpen) {
+        BackHandler { settingsOpen = false }
+        SetupScreen(asSettings = true, onClose = { settingsOpen = false })
         return
     }
     val trip = state.trips.firstOrNull { it.id == openTripId }
@@ -40,6 +46,6 @@ private fun AppRoot() {
         BackHandler { openTripId = null }
         TripScreen(trip = trip, onBack = { openTripId = null })
     } else {
-        HomeScreen(onOpenTrip = { openTripId = it })
+        HomeScreen(onOpenTrip = { openTripId = it }, onOpenSettings = { settingsOpen = true })
     }
 }

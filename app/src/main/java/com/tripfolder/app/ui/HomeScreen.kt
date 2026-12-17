@@ -19,6 +19,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -58,6 +64,8 @@ import com.tripfolder.app.data.TripSource
 import com.tripfolder.app.media.MediaRepo
 import com.tripfolder.app.trips.ScanRunner
 import com.tripfolder.app.trips.TripDetector
+import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -67,7 +75,7 @@ import java.time.format.DateTimeFormatter
 private data class TripSummary(val count: Int, val cover: Uri?)
 
 @Composable
-fun HomeScreen(onOpenTrip: (String) -> Unit) {
+fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     val state by Store.state.collectAsState()
     val scan by ScanRunner.progress.collectAsState()
@@ -78,6 +86,10 @@ fun HomeScreen(onOpenTrip: (String) -> Unit) {
     var suggestion by remember { mutableStateOf<TripDetector.AwaySuggestion?>(null) }
     var summaries by remember { mutableStateOf<Map<String, TripSummary>>(emptyMap()) }
     var showStart by remember { mutableStateOf(false) }
+    var showAddPast by remember { mutableStateOf(false) }
+    var tipHidden by remember { mutableStateOf(false) }
+    var tagsMissing by remember { mutableStateOf(false) }
+    val locationOff = remember(resumes) { !Perms.location(context) }
 
     // First launch: look for past trips.
     LaunchedEffect(state.pastScanDone) {
@@ -88,6 +100,11 @@ fun HomeScreen(onOpenTrip: (String) -> Unit) {
         withContext(Dispatchers.IO) {
             TripDetector.refreshAutoNames(context)
             suggestion = TripDetector.checkRecentAway(context)
+            // Do recent camera photos carry location tags?
+            val recent = MediaRepo.inWindow(context, System.currentTimeMillis() - 30L * 24 * 3600_000, null)
+                .filterNot { it.isVideo }.takeLast(15)
+            tagsMissing = !Perms.mediaLocation(context) ||
+                (recent.size >= 5 && recent.none { MediaRepo.location(context, it) != null })
         }
     }
     LaunchedEffect(state.trips, resumes) {
@@ -101,7 +118,8 @@ fun HomeScreen(onOpenTrip: (String) -> Unit) {
     }
 
     val active = state.activeTrip
-    val past = state.trips.filter { !it.isActive }.sortedByDescending { it.startMs }
+    val past = state.trips.filter { !it.isActive && !it.suggested }.sortedByDescending { it.startMs }
+    val suggested = state.trips.filter { it.suggested }.sortedByDescending { it.startMs }
 
     Scaffold(
         floatingActionButton = {
@@ -118,11 +136,34 @@ fun HomeScreen(onOpenTrip: (String) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Column {
-                    Text("Your trips", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    state.home?.label?.let {
-                        Text("Home: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Your trips", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        state.home?.label?.let {
+                            Text("Home: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
+                        }
                     }
+                    IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
+                }
+            }
+
+            if (locationOff) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                        Column(Modifier.padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Location is off", style = MaterialTheme.typography.titleMedium)
+                            Text("Trips won't start by themselves when you travel. You can still start them by hand.")
+                            Button(onClick = onOpenSettings) { Text("Turn on location") }
+                        }
+                    }
+                }
+            }
+            if ((locationOff || tagsMissing) && !tipHidden) {
+                item {
+                    CameraTipCard(
+                        title = if (tagsMissing) "Your recent photos have no location" else "Turn on location tags in your camera",
+                        onDismiss = { tipHidden = true },
+                    )
                 }
             }
 
@@ -137,14 +178,23 @@ fun HomeScreen(onOpenTrip: (String) -> Unit) {
                                     Text("${p.done} of ${p.total} photos checked", style = MaterialTheme.typography.bodySmall)
                                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
                             } else {
+                                val r = p.result
                                 Text(
-                                    when (p.found) {
-                                        0 -> "No past trips found. Photos need location tags, so check your camera settings."
-                                        1 -> "We found 1 past trip!"
-                                        else -> "We found ${p.found} past trips!"
+                                    when {
+                                        r == null -> "Something went wrong while looking for trips."
+                                        r.found + r.suggested == 0 -> "No past trips found yet. You can add one by its dates below."
+                                        r.found == 0 -> "We found ${r.suggested} possible trip${if (r.suggested == 1) "" else "s"}. Check them below."
+                                        r.suggested == 0 -> "We found ${r.found} past trip${if (r.found == 1) "" else "s"}!"
+                                        else -> "We found ${r.found} trip${if (r.found == 1) "" else "s"}, and ${r.suggested} more to check below."
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                 )
+                                if (r != null && r.photos > 0 && r.photosWithLocation == 0) {
+                                    Text(
+                                        "None of your photos have location tags, so we looked for days with lots of photos instead.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
                                 TextButton(onClick = { ScanRunner.clear() }) { Text("OK") }
                             }
                         }
@@ -190,11 +240,40 @@ fun HomeScreen(onOpenTrip: (String) -> Unit) {
                 }
             }
 
+            if (suggested.isNotEmpty()) {
+                item {
+                    Text("Did you travel on these dates?", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+                }
+                items(suggested, key = { it.id }) { t ->
+                    SuggestionCard(t, summaries[t.id], onOpen = { onOpenTrip(t.id) })
+                }
+                if (past.isNotEmpty()) item {
+                    Text("Your trips", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+
             items(past, key = { it.id }) { t ->
                 TripCard(t, summaries[t.id], live = false, onClick = { onOpenTrip(t.id) })
             }
+            item {
+                TextButton(onClick = { showAddPast = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("+ Add a past trip by its dates")
+                }
+            }
             item { Spacer(Modifier.padding(40.dp)) }
         }
+    }
+
+    if (showAddPast) AddPastTripDialog(onDismiss = { showAddPast = false }) { start, end ->
+        Store.update { s ->
+            s.copy(trips = s.trips + Trip(
+                name = "Trip · ${TripDetector.rangeLabel(start, end)}",
+                startMs = start, endMs = end, source = TripSource.PAST, autoName = true,
+            ))
+        }
+        showAddPast = false
     }
 
     if (showStart) StartTripDialog(onDismiss = { showStart = false }) { name ->
@@ -270,4 +349,61 @@ fun dateRange(t: Trip): String {
     val end = t.endMs?.let { Instant.ofEpochMilli(it).atZone(zone) } ?: return "Since ${start.format(dayFmt)}"
     return if (start.toLocalDate() == end.toLocalDate()) start.format(dayYearFmt)
     else "${start.format(dayFmt)} – ${end.format(dayYearFmt)}"
+}
+
+
+@Composable
+private fun SuggestionCard(t: Trip, summary: TripSummary?, onOpen: () -> Unit) {
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+        Row(Modifier.clickable(onClick = onOpen).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.width(88.dp).aspectRatio(1f).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                summary?.cover?.let {
+                    AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+            }
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text(dateRange(t), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                summary?.let { Text("${it.count} photos · tap to look", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.outline) }
+            }
+        }
+        Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { Store.updateTrip(t.id) { it.copy(suggested = false, autoName = true) } }) { Text("Yes, a trip") }
+            OutlinedButton(onClick = { Store.dismissSuggestion(t) }) { Text("Not a trip") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddPastTripDialog(onDismiss: () -> Unit, onAdd: (startMs: Long, endMs: Long) -> Unit) {
+    val picker = rememberDateRangePickerState()
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                enabled = picker.selectedStartDateMillis != null,
+                onClick = {
+                    // The picker gives UTC midnights; turn them into local days, 4 a.m. to 4 a.m.
+                    val zone = ZoneId.systemDefault()
+                    fun day(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                    val a: LocalDate = day(picker.selectedStartDateMillis!!)
+                    val b: LocalDate = picker.selectedEndDateMillis?.let { day(it) } ?: a
+                    val start = a.atTime(4, 0).atZone(zone).toInstant().toEpochMilli()
+                    val end = b.plusDays(1).atTime(4, 0).atZone(zone).toInstant().toEpochMilli()
+                    onAdd(start, end)
+                },
+            ) { Text("Add trip") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) {
+        DateRangePicker(
+            state = picker,
+            title = { Text("When was the trip?", Modifier.padding(start = 24.dp, top = 16.dp)) },
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
