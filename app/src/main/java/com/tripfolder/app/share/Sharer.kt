@@ -82,10 +82,13 @@ object Sharer {
     fun edit(context: Context, m: Media) {
         val edit = Intent(Intent.ACTION_EDIT).apply {
             setDataAndType(m.uri, m.mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            // Read-only: we can't hand out write access to photos other apps own (that made Edit silently fail).
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(edit, "Edit with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(chooser) }
+        runCatching { context.startActivity(chooser) }.onFailure {
+            android.widget.Toast.makeText(context, "No other photo editor found on this phone.", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun open(context: Context, m: Media) {

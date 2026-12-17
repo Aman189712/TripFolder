@@ -278,6 +278,7 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                 items = ordered,
                 startIndex = i,
                 onClose = { viewerIndex = null },
+                onEdited = { id -> Store.addMedia(trip.id, listOf(id)) },
                 onRemove = { m ->
                     Store.removeMedia(trip.id, listOf(m.id))
                     Toast.makeText(context, "Removed from ${trip.name}", Toast.LENGTH_SHORT).show()

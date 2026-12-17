@@ -21,6 +21,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Share
@@ -62,6 +63,7 @@ fun ViewerScreen(
     startIndex: Int,
     onClose: () -> Unit,
     onRemove: ((Media) -> Unit)? = null,
+    onEdited: ((Long) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
@@ -71,6 +73,7 @@ fun ViewerScreen(
     }
     val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, items.lastIndex)) { items.size }
     var controls by remember { mutableStateOf(true) }
+    var editing by remember { mutableStateOf<Media?>(null) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { items[it].id }) { page ->
@@ -107,11 +110,16 @@ fun ViewerScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 ViewerAction(Icons.Filled.Share, "Share") { Sharer.shareOriginals(context, listOf(m), "Share") }
-                ViewerAction(Icons.Filled.Edit, "Edit") { Sharer.edit(context, m) }
+                if (!m.isVideo) ViewerAction(Icons.Filled.Edit, "Edit") { editing = m }
+                if (!m.isVideo) ViewerAction(Icons.Filled.OpenInNew, "Other app") { Sharer.edit(context, m) }
                 onRemove?.let { remove ->
                     ViewerAction(Icons.Filled.RemoveCircleOutline, "Remove from trip") { remove(m) }
                 }
             }
+        }
+
+        editing?.let { m ->
+            EditorScreen(media = m, onClose = { editing = null }, onSaved = { id -> editing = null; onEdited?.invoke(id) })
         }
     }
 }
