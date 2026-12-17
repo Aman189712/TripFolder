@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A folded map with a location pin -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F4E9D8"
+        android:pathData="M30,42 L44,37 L60,43 L76,37 L76,71 L60,77 L44,71 L30,76 Z" />
+    <path
+        android:fillColor="#D9C9AE"
+        android:pathData="M44,37 L60,43 L60,77 L44,71 Z" />
+    <path
+        android:fillColor="#F2994A"
+        android:pathData="M54,28 C47.4,28 42,33.2 42,39.8 C42,48.6 54,60 54,60 C54,60 66,48.6 66,39.8 C66,33.2 60.6,28 54,28 Z" />
+    <path
+        android:fillColor="#0F5257"
+        android:pathData="M54,35.5 A4.5,4.5 0 1,1 53.99,35.5 Z" />
+</vector>

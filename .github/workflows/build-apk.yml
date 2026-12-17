@@ -1,0 +1,42 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the app
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk TripFolder.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TripFolder-apk
+          path: TripFolder.apk
+
+      # A release gives a direct download link that works on a phone.
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: TripFolder test build ${{ github.run_number }}
+          body: Install TripFolder.apk on your Android phone to test.
+          files: TripFolder.apk
+          prerelease: true

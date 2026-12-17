@@ -1,0 +1,126 @@
+package com.tripfolder.app.media
+
+import android.content.ContentUris
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.MediaStore.Files.FileColumns
+import androidx.exifinterface.media.ExifInterface
+
+data class Media(
+    val id: Long,
+    val uri: Uri,
+    val isVideo: Boolean,
+    val takenMs: Long,
+    val path: String,
+    val displayName: String,
+    val mime: String,
+)
+
+data class LatLng(val lat: Double, val lng: Double)
+
+object MediaRepo {
+
+    private val MESSAGING = listOf("whatsapp", "telegram", "signal", "instagram", "snapchat", "messenger")
+
+    fun isNoise(path: String): Boolean {
+        val p = path.lowercase()
+        return "screenshot" in p || "screenrecord" in p || "screen_record" in p || MESSAGING.any { it in p }
+    }
+
+    /**
+     * Photos and videos taken between [startMs] and [endMs] (null = now), oldest first.
+     * Uses DATE_TAKEN, falling back to DATE_ADDED for files without it.
+     */
+    fun inWindow(context: Context, startMs: Long, endMs: Long?, excluded: Set<Long> = emptySet()): List<Media> {
+        val end = endMs ?: (System.currentTimeMillis() + 60_000)
+        val sel = "(${FileColumns.MEDIA_TYPE} = ? OR ${FileColumns.MEDIA_TYPE} = ?) AND (" +
+            "(${FileColumns.DATE_TAKEN} >= ? AND ${FileColumns.DATE_TAKEN} < ?) OR " +
+            "((${FileColumns.DATE_TAKEN} IS NULL OR ${FileColumns.DATE_TAKEN} = 0) AND " +
+            "${FileColumns.DATE_ADDED} >= ? AND ${FileColumns.DATE_ADDED} < ?))"
+        val args = arrayOf(
+            FileColumns.MEDIA_TYPE_IMAGE.toString(), FileColumns.MEDIA_TYPE_VIDEO.toString(),
+            startMs.toString(), end.toString(),
+            (startMs / 1000).toString(), (end / 1000).toString(),
+        )
+        return query(context, sel, args)
+            .filterNot { isNoise(it.path) || it.id in excluded }
+            .sortedBy { it.takenMs }
+    }
+
+    /** Every camera photo (images only), oldest first. Used for the past-trip scan. */
+    fun allPhotos(context: Context): List<Media> =
+        query(context, "${FileColumns.MEDIA_TYPE} = ?", arrayOf(FileColumns.MEDIA_TYPE_IMAGE.toString()))
+            .filterNot { isNoise(it.path) }
+            .sortedBy { it.takenMs }
+
+    private fun query(context: Context, selection: String, args: Array<String>): List<Media> {
+        val projection = arrayOf(
+            FileColumns._ID, FileColumns.MEDIA_TYPE, FileColumns.DATE_TAKEN, FileColumns.DATE_ADDED,
+            FileColumns.RELATIVE_PATH, FileColumns.BUCKET_DISPLAY_NAME, FileColumns.DISPLAY_NAME,
+            FileColumns.MIME_TYPE,
+        )
+        val out = ArrayList<Media>()
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        runCatching {
+            context.contentResolver.query(collection, projection, selection, args, null)?.use { c ->
+                val iId = c.getColumnIndexOrThrow(FileColumns._ID)
+                val iType = c.getColumnIndexOrThrow(FileColumns.MEDIA_TYPE)
+                val iTaken = c.getColumnIndexOrThrow(FileColumns.DATE_TAKEN)
+                val iAdded = c.getColumnIndexOrThrow(FileColumns.DATE_ADDED)
+                val iPath = c.getColumnIndexOrThrow(FileColumns.RELATIVE_PATH)
+                val iBucket = c.getColumnIndexOrThrow(FileColumns.BUCKET_DISPLAY_NAME)
+                val iName = c.getColumnIndexOrThrow(FileColumns.DISPLAY_NAME)
+                val iMime = c.getColumnIndexOrThrow(FileColumns.MIME_TYPE)
+                while (c.moveToNext()) {
+                    val id = c.getLong(iId)
+                    val video = c.getInt(iType) == FileColumns.MEDIA_TYPE_VIDEO
+                    val taken = if (c.isNull(iTaken)) 0L else c.getLong(iTaken)
+                    val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    out += Media(
+                        id = id,
+                        uri = ContentUris.withAppendedId(base, id),
+                        isVideo = video,
+                        takenMs = if (taken > 0) taken else c.getLong(iAdded) * 1000,
+                        path = (c.getString(iPath) ?: "") + "/" + (c.getString(iBucket) ?: ""),
+                        displayName = c.getString(iName) ?: "$id",
+                        mime = c.getString(iMime) ?: if (video) "video/*" else "image/*",
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /** GPS position stored inside the file, or null if the camera didn't tag it. */
+    fun location(context: Context, media: Media): LatLng? = runCatching {
+        if (media.isVideo) videoLocation(context, media.uri) else photoLocation(context, media.uri)
+    }.getOrNull()
+
+    private fun photoLocation(context: Context, uri: Uri): LatLng? {
+        // Without setRequireOriginal Android strips the GPS tags before we see them.
+        val original = runCatching { MediaStore.setRequireOriginal(uri) }.getOrDefault(uri)
+        context.contentResolver.openInputStream(original)?.use { input ->
+            val latLng = ExifInterface(input).latLong ?: return null
+            if (latLng[0] == 0.0 && latLng[1] == 0.0) return null
+            return LatLng(latLng[0], latLng[1])
+        }
+        return null
+    }
+
+    private fun videoLocation(context: Context, uri: Uri): LatLng? {
+        val r = MediaMetadataRetriever()
+        try {
+            val original = runCatching { MediaStore.setRequireOriginal(uri) }.getOrDefault(uri)
+            r.setDataSource(context, original)
+            // Format: "+15.5528+073.7517/"
+            val s = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION) ?: return null
+            val m = Regex("([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)").find(s) ?: return null
+            return LatLng(m.groupValues[1].toDouble(), m.groupValues[2].toDouble())
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+}
