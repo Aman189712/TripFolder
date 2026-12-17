@@ -1,5 +1,7 @@
 package com.tripfolder.app.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,12 +20,18 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -34,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -43,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,7 +102,7 @@ private fun groupDays(media: List<Media>): List<Day> {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun TripScreen(trip: Trip, onBack: () -> Unit) {
+fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -100,10 +110,12 @@ fun TripScreen(trip: Trip, onBack: () -> Unit) {
     LifecycleResumeEffect(Unit) { resumes++; onPauseOrDispose { } }
 
     var media by remember { mutableStateOf<List<Media>?>(null) }
-    LaunchedEffect(trip.startMs, trip.endMs, trip.excluded, resumes) {
-        media = withContext(Dispatchers.IO) { MediaRepo.inWindow(context, trip.startMs, trip.endMs, trip.excluded) }
+    LaunchedEffect(trip, resumes) {
+        media = withContext(Dispatchers.IO) { MediaRepo.forTrip(context, trip) }
     }
     val days = remember(media) { groupDays(media.orEmpty()) }
+    // The viewer swipes through the trip in the same order the timeline shows it.
+    val ordered = remember(days) { days.flatMap { d -> listOf(d.cover) + d.media.filter { it.id != d.cover.id } } }
 
     // Place names per day, filled in as they are looked up.
     val places = remember { mutableStateMapOf<String, String>() }
@@ -121,12 +133,21 @@ fun TripScreen(trip: Trip, onBack: () -> Unit) {
         }
     }
 
+    val selected = remember { mutableStateListOf<Long>() }
+    val selecting = selected.isNotEmpty()
+    fun toggle(m: Media) { if (!selected.remove(m.id)) selected.add(m.id) }
+    fun selectedMedia() = ordered.filter { it.id in selected }
+
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var menu by remember { mutableStateOf(false) }
     var renamingTrip by remember { mutableStateOf(false) }
     var renamingDay by remember { mutableStateOf<Day?>(null) }
-    var removing by remember { mutableStateOf<Media?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var zipProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    BackHandler(enabled = selecting) { selected.clear() }
 
     fun exportZip(items: List<Media>, name: String) {
         zipProgress = 0 to items.size
@@ -139,87 +160,135 @@ fun TripScreen(trip: Trip, onBack: () -> Unit) {
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                },
-                title = {
-                    Column(Modifier.clickable { renamingTrip = true }) {
-                        Text(trip.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                        Text(
-                            dateRange(trip) + (media?.let { " · ${it.size} photos" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { media?.let { Sharer.shareOriginals(context, it, trip.name) } }) {
-                        Icon(Icons.Filled.Share, "Share trip")
-                    }
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Rename trip") }, onClick = { menu = false; renamingTrip = true })
-                        DropdownMenuItem(
-                            text = { Text("Export as ZIP (original quality)") },
-                            onClick = { menu = false; media?.let { exportZip(it, trip.name) } },
-                        )
-                        if (trip.isActive) DropdownMenuItem(
-                            text = { Text("End trip now") },
-                            onClick = { menu = false; Store.endActiveTrip() },
-                        )
-                        DropdownMenuItem(text = { Text("Delete trip") }, onClick = { menu = false; confirmDelete = true })
-                    }
-                },
-            )
-        },
-    ) { pad ->
-        val list = media
-        when {
-            list == null -> Box(Modifier.fillMaxSize().padding(pad)) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            list.isEmpty() -> Box(Modifier.fillMaxSize().padding(pad).padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (trip.isActive) "No photos yet. Photos you take during this trip will show up here, sorted by day."
-                    else "No photos found for these dates.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.outline,
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                if (selecting) TopAppBar(
+                    navigationIcon = { IconButton(onClick = { selected.clear() }) { Icon(Icons.Filled.Close, "Cancel") } },
+                    title = { Text("${selected.size} selected", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        IconButton(onClick = { Sharer.shareOriginals(context, selectedMedia(), trip.name) }) {
+                            Icon(Icons.Filled.Share, "Share selected")
+                        }
+                        IconButton(onClick = { moving = true }) { Icon(Icons.Filled.CreateNewFolder, "Add to another folder") }
+                        IconButton(onClick = { confirmRemove = true }) { Icon(Icons.Filled.RemoveCircleOutline, "Remove from this trip") }
+                    },
+                ) else TopAppBar(
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    title = {
+                        Column(Modifier.clickable { renamingTrip = true }) {
+                            Text(trip.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                            Text(
+                                dateRange(trip) + (media?.let { " · ${it.size} photos" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onAddPhotos) { Icon(Icons.Filled.AddPhotoAlternate, "Add photos") }
+                        IconButton(onClick = { media?.let { Sharer.shareOriginals(context, it, trip.name) } }) {
+                            Icon(Icons.Filled.Share, "Share all")
+                        }
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Add photos") }, onClick = { menu = false; onAddPhotos() })
+                            DropdownMenuItem(text = { Text("Select photos") }, onClick = {
+                                menu = false; ordered.firstOrNull()?.let { selected.add(it.id) }
+                            })
+                            DropdownMenuItem(text = { Text(if (trip.isFolder) "Rename folder" else "Rename trip") },
+                                onClick = { menu = false; renamingTrip = true })
+                            DropdownMenuItem(
+                                text = { Text("Export as ZIP (original quality)") },
+                                onClick = { menu = false; media?.let { exportZip(it, trip.name) } },
+                            )
+                            if (trip.isActive) DropdownMenuItem(
+                                text = { Text("End trip now") },
+                                onClick = { menu = false; Store.endActiveTrip() },
+                            )
+                            DropdownMenuItem(text = { Text(if (trip.isFolder) "Delete folder" else "Delete trip") },
+                                onClick = { menu = false; confirmDelete = true })
+                        }
+                    },
                 )
-            }
-            else -> LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.fillMaxSize().padding(pad),
-                contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                days.forEach { day ->
-                    item(key = "h" + day.key, span = { GridItemSpan(maxLineSpan) }) {
-                        DayHeader(
-                            day = day,
-                            customName = trip.dayNames[day.key],
-                            place = places[day.key],
-                            onRename = { renamingDay = day },
-                            onShare = { Sharer.shareOriginals(context, day.media, "Day ${day.number}") },
-                        )
-                    }
-                    item(key = "c" + day.key, span = { GridItemSpan(maxLineSpan) }) {
-                        Thumb(day.cover, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
-                            onClick = { Sharer.open(context, day.cover) }, onLongClick = { removing = day.cover })
-                    }
-                    items(day.media.filter { it.id != day.cover.id }, key = { it.id }) { m ->
-                        Thumb(m, Modifier.aspectRatio(1f), onClick = { Sharer.open(context, m) }, onLongClick = { removing = m })
+            },
+        ) { pad ->
+            val list = media
+            when {
+                list == null -> Box(Modifier.fillMaxSize().padding(pad)) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                list.isEmpty() -> Column(
+                    Modifier.fillMaxSize().padding(pad).padding(32.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        when {
+                            trip.isFolder -> "This folder is empty."
+                            trip.isActive -> "No photos yet. Photos you take during this trip will show up here, sorted by day."
+                            else -> "No photos found for these dates."
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    OutlinedButton(onClick = onAddPhotos) { Text("Add photos") }
+                }
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize().padding(pad),
+                    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    days.forEach { day ->
+                        item(key = "h" + day.key, span = { GridItemSpan(maxLineSpan) }) {
+                            DayHeader(
+                                day = day,
+                                isFolder = trip.isFolder,
+                                customName = trip.dayNames[day.key],
+                                place = places[day.key],
+                                onRename = { renamingDay = day },
+                                onShare = { Sharer.shareOriginals(context, day.media, "Day ${day.number}") },
+                            )
+                        }
+                        val rest = day.media.filter { it.id != day.cover.id }
+                        item(key = "c" + day.key, span = { GridItemSpan(maxLineSpan) }) {
+                            Thumb(
+                                day.cover, day.cover.id in selected, selecting,
+                                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
+                                onClick = { if (selecting) toggle(day.cover) else viewerIndex = ordered.indexOf(day.cover) },
+                                onLongClick = { toggle(day.cover) },
+                            )
+                        }
+                        items(rest, key = { it.id }) { m ->
+                            Thumb(
+                                m, m.id in selected, selecting, Modifier.aspectRatio(1f),
+                                onClick = { if (selecting) toggle(m) else viewerIndex = ordered.indexOf(m) },
+                                onLongClick = { toggle(m) },
+                            )
+                        }
                     }
                 }
             }
         }
+
+        viewerIndex?.let { i ->
+            ViewerScreen(
+                items = ordered,
+                startIndex = i,
+                onClose = { viewerIndex = null },
+                onRemove = { m ->
+                    Store.removeMedia(trip.id, listOf(m.id))
+                    Toast.makeText(context, "Removed from ${trip.name}", Toast.LENGTH_SHORT).show()
+                    viewerIndex = null
+                },
+            )
+        }
     }
 
     if (renamingTrip) TextDialog(
-        title = "Rename trip", initial = trip.name, onDismiss = { renamingTrip = false },
+        title = if (trip.isFolder) "Rename folder" else "Rename trip", initial = trip.name, onDismiss = { renamingTrip = false },
     ) { v ->
         if (v.isNotBlank()) Store.updateTrip(trip.id) { it.copy(name = v, autoName = false) }
         renamingTrip = false
@@ -227,7 +296,7 @@ fun TripScreen(trip: Trip, onBack: () -> Unit) {
 
     renamingDay?.let { day ->
         TextDialog(
-            title = "Name Day ${day.number}",
+            title = if (trip.isFolder) "Name this day" else "Name Day ${day.number}",
             initial = trip.dayNames[day.key] ?: "",
             hint = "e.g. Beach day (leave empty to reset)",
             onDismiss = { renamingDay = null },
@@ -239,27 +308,38 @@ fun TripScreen(trip: Trip, onBack: () -> Unit) {
         }
     }
 
-    removing?.let { m ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove from trip?") },
-            text = { Text("It stays in your gallery. It just won't show in this trip.") },
-            confirmButton = {
-                Button(onClick = {
-                    Store.updateTrip(trip.id) { it.copy(excluded = it.excluded + m.id) }
-                    removing = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-        )
-    }
+    if (confirmRemove) AlertDialog(
+        onDismissRequest = { confirmRemove = false },
+        title = { Text("Remove ${selected.size} from ${if (trip.isFolder) "this folder" else "this trip"}?") },
+        text = { Text("They stay in your gallery. They just won't show here.") },
+        confirmButton = {
+            Button(onClick = {
+                Store.removeMedia(trip.id, selected.toList())
+                selected.clear()
+                confirmRemove = false
+            }) { Text("Remove") }
+        },
+        dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+    )
+
+    if (moving) AddToFolderDialog(
+        count = selected.size,
+        excludeId = trip.id,
+        onDismiss = { moving = false },
+        onChoose = { target ->
+            Store.addMedia(target.id, selected.toList())
+            Toast.makeText(context, "Added ${selected.size} to ${target.name}", Toast.LENGTH_SHORT).show()
+            selected.clear()
+            moving = false
+        },
+    )
 
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
-        title = { Text("Delete this trip?") },
-        text = { Text("Only the trip is removed. Your photos stay in your gallery.") },
+        title = { Text(if (trip.isFolder) "Delete this folder?" else "Delete this trip?") },
+        text = { Text("Only the ${if (trip.isFolder) "folder" else "trip"} is removed. Your photos stay in your gallery.") },
         confirmButton = {
-            Button(onClick = { confirmDelete = false; Store.deleteTrip(trip.id); onBack() }) { Text("Delete trip") }
+            Button(onClick = { confirmDelete = false; Store.deleteTrip(trip.id); onBack() }) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
     )
@@ -280,22 +360,28 @@ fun TripScreen(trip: Trip, onBack: () -> Unit) {
 }
 
 private val headerDate = DateTimeFormatter.ofPattern("EEE, d MMM")
+private val headerDateYear = DateTimeFormatter.ofPattern("EEE, d MMM yyyy")
 
 @Composable
-private fun DayHeader(day: Day, customName: String?, place: String?, onRename: () -> Unit, onShare: () -> Unit) {
+private fun DayHeader(
+    day: Day,
+    isFolder: Boolean,
+    customName: String?,
+    place: String?,
+    onRename: () -> Unit,
+    onShare: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, top = 22.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).clickable(onClick = onRename)) {
-            Text(
-                customName ?: "Day ${day.number}",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
+            // Folders hold photos from any dates, so "Day 37" would mean nothing there.
+            val defaultTitle = if (isFolder) day.date.format(headerDateYear) else "Day ${day.number}"
+            Text(customName ?: defaultTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             val sub = buildList {
-                if (customName != null) add("Day ${day.number}")
-                add(day.date.format(headerDate))
+                if (customName != null) add(defaultTitle)
+                if (!isFolder) add(day.date.format(headerDate))
                 place?.let { add(it) }
                 add("${day.media.size} photos")
             }.joinToString(" · ")
@@ -308,16 +394,31 @@ private fun DayHeader(day: Day, customName: String?, place: String?, onRename: (
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Thumb(m: Media, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun Thumb(
+    m: Media,
+    isSelected: Boolean,
+    selecting: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     Box(
         modifier
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        AsyncImage(model = m.uri, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        AsyncImage(model = m.uri, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().padding(if (isSelected) 8.dp else 0.dp))
         if (m.isVideo) Icon(
             Icons.Filled.PlayCircle, "Video",
             tint = Color.White, modifier = Modifier.align(Alignment.Center).size(36.dp),
+        )
+        if (selecting) Icon(
+            Icons.Filled.CheckCircle,
+            if (isSelected) "Selected" else "Not selected",
+            tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp)
+                .background(if (isSelected) Color.White else Color.Black.copy(alpha = 0.25f), CircleShape),
         )
     }
 }

@@ -78,6 +78,16 @@ object Sharer {
         )
     }
 
+    /** Hands the photo to the phone's editor (Google Photos, Samsung Gallery…). */
+    fun edit(context: Context, m: Media) {
+        val edit = Intent(Intent.ACTION_EDIT).apply {
+            setDataAndType(m.uri, m.mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(edit, "Edit with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(chooser) }
+    }
+
     fun open(context: Context, m: Media) {
         val view = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(m.uri, m.mime)

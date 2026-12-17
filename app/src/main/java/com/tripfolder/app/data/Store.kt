@@ -9,7 +9,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-enum class TripSource { MANUAL, LEFT_HOME, PHOTOS, PAST }
+/** FOLDER = a hand-made folder with no dates; it only holds photos the user added. */
+enum class TripSource { MANUAL, LEFT_HOME, PHOTOS, PAST, FOLDER }
 
 /**
  * A trip is just a time window. Its photos are whatever MediaStore holds that was
@@ -26,8 +27,10 @@ data class Trip(
     val excluded: Set<Long> = emptySet(),          // MediaStore ids removed by the user
     val autoName: Boolean = false,                 // name will be replaced by the place once photos exist
     val suggested: Boolean = false,                // found from photo bursts; user must confirm
+    val included: Set<Long> = emptySet(),          // photos added by hand from outside the dates
 ) {
     val isActive get() = endMs == null
+    val isFolder get() = source == TripSource.FOLDER
 }
 
 data class Home(val lat: Double, val lng: Double, val label: String?)
@@ -88,6 +91,20 @@ object Store {
         return active
     }
 
+    fun newFolder(name: String): Trip {
+        val f = Trip(name = name, startMs = 0, endMs = 0, source = TripSource.FOLDER)
+        update { s -> s.copy(trips = s.trips + f) }
+        return f
+    }
+
+    fun addMedia(tripId: String, ids: Collection<Long>) = updateTrip(tripId) {
+        it.copy(included = it.included + ids, excluded = it.excluded - ids.toSet())
+    }
+
+    fun removeMedia(tripId: String, ids: Collection<Long>) = updateTrip(tripId) {
+        it.copy(included = it.included - ids.toSet(), excluded = it.excluded + ids)
+    }
+
     fun deleteTrip(id: String) = update { s -> s.copy(trips = s.trips.filterNot { it.id == id }) }
 
     /** "Not a trip" on a suggestion: remove it and never suggest that range again. */
@@ -117,6 +134,7 @@ object Store {
                     put("excluded", JSONArray().apply { t.excluded.forEach { put(it) } })
                     put("autoName", t.autoName)
                     put("suggested", t.suggested)
+                    put("included", JSONArray().apply { t.included.forEach { put(it) } })
                 })
             }
         })
@@ -141,6 +159,7 @@ object Store {
                 excluded = (0 until excl.length()).map { excl.getLong(it) }.toSet(),
                 autoName = t.optBoolean("autoName"),
                 suggested = t.optBoolean("suggested"),
+                included = (t.optJSONArray("included") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getLong(it) }.toSet() },
             )
         }
         return AppState(

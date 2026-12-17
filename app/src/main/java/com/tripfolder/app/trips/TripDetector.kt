@@ -206,7 +206,7 @@ object TripDetector {
     /** Give trips started by "you left home" a real name once they contain photos. */
     fun refreshAutoNames(context: Context) {
         Store.state.value.trips.filter { it.autoName }.forEach { t ->
-            val pts = MediaRepo.inWindow(context, t.startMs, t.endMs, t.excluded)
+            val pts = MediaRepo.forTrip(context, t)
                 .filterNot { it.isVideo }.takeLast(30)
                 .mapNotNull { MediaRepo.location(context, it) }
             if (pts.isNotEmpty()) {

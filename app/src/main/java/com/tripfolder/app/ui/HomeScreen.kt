@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,7 +76,7 @@ import java.time.format.DateTimeFormatter
 private data class TripSummary(val count: Int, val cover: Uri?)
 
 @Composable
-fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit) {
+fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenPhotos: () -> Unit) {
     val context = LocalContext.current
     val state by Store.state.collectAsState()
     val scan by ScanRunner.progress.collectAsState()
@@ -110,7 +111,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit) {
     LaunchedEffect(state.trips, resumes) {
         summaries = withContext(Dispatchers.IO) {
             state.trips.associate { t ->
-                val media = MediaRepo.inWindow(context, t.startMs, t.endMs, t.excluded)
+                val media = MediaRepo.forTrip(context, t)
                 val cover = media.filterNot { it.isVideo }.let { it.getOrNull(it.size / 2) } ?: media.firstOrNull()
                 t.id to TripSummary(media.size, cover?.uri)
             }
@@ -144,6 +145,14 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit) {
                         }
                     }
                     IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
+                }
+            }
+
+            item {
+                OutlinedButton(onClick = onOpenPhotos, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.PhotoLibrary, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("All photos · pick photos for a folder")
                 }
             }
 
@@ -345,6 +354,7 @@ private val dayYearFmt = DateTimeFormatter.ofPattern("d MMM yyyy")
 fun fmtDate(ms: Long): String = Instant.ofEpochMilli(ms).atZone(zone).format(dayFmt)
 
 fun dateRange(t: Trip): String {
+    if (t.isFolder) return "Folder"
     val start = Instant.ofEpochMilli(t.startMs).atZone(zone)
     val end = t.endMs?.let { Instant.ofEpochMilli(it).atZone(zone) } ?: return "Since ${start.format(dayFmt)}"
     return if (start.toLocalDate() == end.toLocalDate()) start.format(dayYearFmt)

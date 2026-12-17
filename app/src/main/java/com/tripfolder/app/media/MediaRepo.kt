@@ -49,6 +49,30 @@ object MediaRepo {
             .sortedBy { it.takenMs }
     }
 
+    /** Everything in a trip or folder: photos inside its dates plus ones added by hand, oldest first. */
+    fun forTrip(context: Context, t: com.tripfolder.app.data.Trip): List<Media> {
+        val inDates = if (t.isFolder) emptyList() else inWindow(context, t.startMs, t.endMs, t.excluded)
+        val extra = byIds(context, t.included - t.excluded - inDates.map { it.id }.toSet())
+        return (inDates + extra).sortedBy { it.takenMs }
+    }
+
+    fun byIds(context: Context, ids: Collection<Long>): List<Media> =
+        ids.chunked(500).flatMap { chunk ->
+            query(
+                context,
+                "${FileColumns._ID} IN (${chunk.joinToString(",") { "?" }})",
+                chunk.map { it.toString() }.toTypedArray(),
+            )
+        }
+
+    /** The whole gallery (photos and videos), newest first. Used by the photo picker. */
+    fun allMedia(context: Context): List<Media> =
+        query(
+            context,
+            "${FileColumns.MEDIA_TYPE} = ? OR ${FileColumns.MEDIA_TYPE} = ?",
+            arrayOf(FileColumns.MEDIA_TYPE_IMAGE.toString(), FileColumns.MEDIA_TYPE_VIDEO.toString()),
+        ).sortedByDescending { it.takenMs }
+
     /** Every camera photo (images only), oldest first. Used for the past-trip scan. */
     fun allPhotos(context: Context): List<Media> =
         query(context, "${FileColumns.MEDIA_TYPE} = ?", arrayOf(FileColumns.MEDIA_TYPE_IMAGE.toString()))
