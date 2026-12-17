@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import com.tripfolder.app.data.Store
 import com.tripfolder.app.ui.HomeScreen
 import com.tripfolder.app.ui.PhotosScreen
+import com.tripfolder.app.ui.StatsScreen
 import com.tripfolder.app.ui.SetupScreen
 import com.tripfolder.app.ui.TripFolderTheme
 import com.tripfolder.app.ui.TripScreen
@@ -33,6 +34,7 @@ private fun AppRoot() {
     var openTripId by rememberSaveable { mutableStateOf<String?>(null) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var photosOpen by rememberSaveable { mutableStateOf(false) }
+    var mapOpen by rememberSaveable { mutableStateOf(false) }
     var photosTarget by rememberSaveable { mutableStateOf<String?>(null) }
 
     if (!state.onboarded) {
@@ -42,6 +44,11 @@ private fun AppRoot() {
     if (settingsOpen) {
         BackHandler { settingsOpen = false }
         SetupScreen(asSettings = true, onClose = { settingsOpen = false })
+        return
+    }
+    if (mapOpen && openTripId == null) {
+        BackHandler { mapOpen = false }
+        StatsScreen(onClose = { mapOpen = false }, onOpenTrip = { openTripId = it })
         return
     }
     if (photosOpen) {
@@ -61,6 +68,7 @@ private fun AppRoot() {
             onOpenTrip = { openTripId = it },
             onOpenSettings = { settingsOpen = true },
             onOpenPhotos = { photosTarget = null; photosOpen = true },
+            onOpenMap = { mapOpen = true },
         )
     }
 }

@@ -146,6 +146,7 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
     var moving by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var zipProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var highlightsOpen by remember { mutableStateOf(false) }
 
     BackHandler(enabled = selecting) { selected.clear() }
 
@@ -199,6 +200,10 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                             DropdownMenuItem(text = { Text(if (trip.isFolder) "Rename folder" else "Rename trip") },
                                 onClick = { menu = false; renamingTrip = true })
                             DropdownMenuItem(
+                                text = { Text("Make highlights (collage or video)") },
+                                onClick = { menu = false; highlightsOpen = true },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Export as ZIP (original quality)") },
                                 onClick = { menu = false; media?.let { exportZip(it, trip.name) } },
                             )
@@ -247,6 +252,7 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                                 day = day,
                                 isFolder = trip.isFolder,
                                 customName = trip.dayNames[day.key],
+                                note = trip.notes[day.key],
                                 place = places[day.key],
                                 onRename = { renamingDay = day },
                                 onShare = { Sharer.shareOriginals(context, day.media, "Day ${day.number}") },
@@ -296,14 +302,17 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
     }
 
     renamingDay?.let { day ->
-        TextDialog(
-            title = if (trip.isFolder) "Name this day" else "Name Day ${day.number}",
-            initial = trip.dayNames[day.key] ?: "",
-            hint = "e.g. Beach day (leave empty to reset)",
+        DayDialog(
+            title = if (trip.isFolder) day.date.format(headerDateYear) else "Day ${day.number} · ${day.date.format(headerDate)}",
+            name = trip.dayNames[day.key] ?: "",
+            note = trip.notes[day.key] ?: "",
             onDismiss = { renamingDay = null },
-        ) { v ->
+        ) { name, note ->
             Store.updateTrip(trip.id) {
-                it.copy(dayNames = if (v.isBlank()) it.dayNames - day.key else it.dayNames + (day.key to v))
+                it.copy(
+                    dayNames = if (name.isBlank()) it.dayNames - day.key else it.dayNames + (day.key to name),
+                    notes = if (note.isBlank()) it.notes - day.key else it.notes + (day.key to note),
+                )
             }
             renamingDay = null
         }
@@ -340,10 +349,17 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
         title = { Text(if (trip.isFolder) "Delete this folder?" else "Delete this trip?") },
         text = { Text("Only the ${if (trip.isFolder) "folder" else "trip"} is removed. Your photos stay in your gallery.") },
         confirmButton = {
-            Button(onClick = { confirmDelete = false; Store.deleteTrip(trip.id); onBack() }) { Text("Delete") }
+            Button(onClick = {
+                confirmDelete = false
+                com.tripfolder.app.geo.Schedules.cancel(context, trip)
+                Store.deleteTrip(trip.id)
+                onBack()
+            }) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
     )
+
+    if (highlightsOpen) HighlightsDialog(trip, media.orEmpty(), onDismiss = { highlightsOpen = false })
 
     zipProgress?.let { (d, t) ->
         AlertDialog(
@@ -368,10 +384,12 @@ private fun DayHeader(
     day: Day,
     isFolder: Boolean,
     customName: String?,
+    note: String?,
     place: String?,
     onRename: () -> Unit,
     onShare: () -> Unit,
 ) {
+    Column {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, top = 22.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -388,9 +406,49 @@ private fun DayHeader(
             }.joinToString(" · ")
             Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
         }
-        IconButton(onClick = onRename) { Icon(Icons.Filled.Edit, "Rename day", Modifier.size(20.dp)) }
+        IconButton(onClick = onRename) { Icon(Icons.Filled.Edit, "Name and notes for this day", Modifier.size(20.dp)) }
         IconButton(onClick = onShare) { Icon(Icons.Filled.Share, "Share day", Modifier.size(20.dp)) }
     }
+    if (!note.isNullOrBlank()) {
+        Text(
+            note,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onRename)
+                .padding(12.dp),
+        )
+    } else {
+        Text(
+            "+ Add a note about this day",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable(onClick = onRename).padding(start = 12.dp, bottom = 8.dp),
+        )
+    }
+    }
+}
+
+@Composable
+private fun DayDialog(title: String, name: String, note: String, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+    var n by remember { mutableStateOf(name) }
+    var t by remember { mutableStateOf(note) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(n, { n = it }, singleLine = true, label = { Text("Name this day") },
+                    placeholder = { Text("e.g. Beach day") })
+                OutlinedTextField(t, { t = it }, label = { Text("Journal note") },
+                    placeholder = { Text("What did you do? What will you remember?") },
+                    minLines = 4, maxLines = 10)
+            }
+        },
+        confirmButton = { Button(onClick = { onSave(n.trim(), t.trim()) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -441,5 +499,78 @@ private fun TextDialog(
         },
         confirmButton = { Button(onClick = { onSave(value.trim()) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+/** Choose collage or video, watch it being made, then share or open it. */
+@Composable
+private fun HighlightsDialog(trip: Trip, media: List<Media>, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableStateOf(0f) }
+    var result by remember { mutableStateOf<Pair<android.net.Uri, String>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun make(video: Boolean) {
+        working = if (video) "Making your video…" else "Making your collage…"
+        progress = 0f
+        error = null
+        scope.launch {
+            val r = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (video) com.tripfolder.app.share.Highlights.video(context, trip, media) { d, t -> progress = d.toFloat() / t } to "video/mp4"
+                    else com.tripfolder.app.share.Highlights.collage(context, trip, media) to "image/jpeg"
+                }
+            }
+            working = null
+            r.onSuccess { result = it }.onFailure { error = it.message ?: "Something went wrong." }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (working == null) onDismiss() },
+        title = { Text(if (result != null) "Your highlights are ready" else "Make highlights") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val res = result
+                when {
+                    working != null -> {
+                        Text(working!!)
+                        if (progress > 0f) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Keep the app open. Videos take about a minute.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    res != null -> {
+                        AsyncImage(
+                            model = res.first, contentDescription = null, contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(if (res.second.startsWith("video")) 9f / 16f else 4f / 5f)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                        Text("Saved in your gallery under \"TripFolder Highlights\".", style = MaterialTheme.typography.bodySmall)
+                    }
+                    else -> {
+                        Text("Turn this trip into something easy to share. It's made on your phone; nothing is uploaded.")
+                        Button(onClick = { make(false) }, modifier = Modifier.fillMaxWidth()) { Text("Photo collage") }
+                        Button(onClick = { make(true) }, modifier = Modifier.fillMaxWidth()) { Text("Slideshow video (9:16)") }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            result?.let { (uri, mime) ->
+                Button(onClick = { com.tripfolder.app.share.Sharer.shareUri(context, uri, mime) }) { Text("Share") }
+            }
+        },
+        dismissButton = {
+            Row {
+                result?.let { (uri, mime) ->
+                    TextButton(onClick = { com.tripfolder.app.share.Sharer.openUri(context, uri, mime) }) { Text("Open") }
+                }
+                if (working == null) TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        },
     )
 }

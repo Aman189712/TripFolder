@@ -10,7 +10,7 @@ import java.io.File
 import java.util.UUID
 
 /** FOLDER = a hand-made folder with no dates; it only holds photos the user added. */
-enum class TripSource { MANUAL, LEFT_HOME, PHOTOS, PAST, FOLDER }
+enum class TripSource { MANUAL, LEFT_HOME, PHOTOS, PAST, FOLDER, SCHEDULED }
 
 /**
  * A trip is just a time window. Its photos are whatever MediaStore holds that was
@@ -28,9 +28,21 @@ data class Trip(
     val autoName: Boolean = false,                 // name will be replaced by the place once photos exist
     val suggested: Boolean = false,                // found from photo bursts; user must confirm
     val included: Set<Long> = emptySet(),          // photos added by hand from outside the dates
+    val notes: Map<String, String> = emptyMap(),   // "2026-12-14" -> journal text for that day
+    // Where the trip was, worked out once from photo locations (for the map and stats).
+    val centerLat: Double? = null,
+    val centerLng: Double? = null,
+    val city: String? = null,
+    val country: String? = null,
+    val geoChecked: Boolean = false,
 ) {
     val isActive get() = endMs == null
     val isFolder get() = source == TripSource.FOLDER
+    /** A planned trip whose dates haven't started yet. */
+    fun isUpcoming(now: Long = System.currentTimeMillis()) = !isFolder && !suggested && startMs > now
+    /** Happening right now: started by hand, or a planned trip inside its dates. */
+    fun isRunning(now: Long = System.currentTimeMillis()) =
+        isActive || (!isFolder && !suggested && startMs <= now && (endMs ?: Long.MAX_VALUE) > now)
 }
 
 data class Home(val lat: Double, val lng: Double, val label: String?)
@@ -135,6 +147,12 @@ object Store {
                     put("autoName", t.autoName)
                     put("suggested", t.suggested)
                     put("included", JSONArray().apply { t.included.forEach { put(it) } })
+                    put("notes", JSONObject().apply { t.notes.forEach { (k, v) -> put(k, v) } })
+                    t.centerLat?.let { put("centerLat", it) }
+                    t.centerLng?.let { put("centerLng", it) }
+                    t.city?.let { put("city", it) }
+                    t.country?.let { put("country", it) }
+                    put("geoChecked", t.geoChecked)
                 })
             }
         })
@@ -160,6 +178,12 @@ object Store {
                 autoName = t.optBoolean("autoName"),
                 suggested = t.optBoolean("suggested"),
                 included = (t.optJSONArray("included") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getLong(it) }.toSet() },
+                notes = (t.optJSONObject("notes") ?: JSONObject()).let { n -> n.keys().asSequence().associateWith { n.getString(it) } },
+                centerLat = if (t.has("centerLat")) t.getDouble("centerLat") else null,
+                centerLng = if (t.has("centerLng")) t.getDouble("centerLng") else null,
+                city = t.optString("city").ifBlank { null },
+                country = t.optString("country").ifBlank { null },
+                geoChecked = t.optBoolean("geoChecked"),
             )
         }
         return AppState(

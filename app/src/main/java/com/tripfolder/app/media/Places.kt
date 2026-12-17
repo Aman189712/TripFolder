@@ -31,6 +31,10 @@ object Places {
         it.locality ?: it.subAdminArea ?: it.adminArea ?: it.countryName
     }
 
+    /** (city, country) for the map and stats screen. */
+    fun cityCountry(context: Context, p: LatLng): Pair<String?, String?> =
+        lookup(context, p)?.let { (it.locality ?: it.subAdminArea ?: it.adminArea) to it.countryName } ?: (null to null)
+
     /** Neighbourhood-level name, good for a day label: "Baga", "Old Manali". */
     fun area(context: Context, p: LatLng): String? = lookup(context, p)?.let {
         it.subLocality ?: it.locality ?: it.subAdminArea ?: it.adminArea

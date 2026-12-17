@@ -91,6 +91,23 @@ object Sharer {
         }
     }
 
+    fun shareUri(context: Context, uri: Uri, mime: String) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun openUri(context: Context, uri: Uri, mime: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
     fun open(context: Context, m: Media) {
         val view = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(m.uri, m.mime)

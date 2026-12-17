@@ -22,7 +22,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build the app
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleDebug --console=plain 2>&1 | tee build.log
+
+      # Put compile errors where they can be read without signing in.
+      - name: Report build errors
+        if: failure()
+        run: |
+          grep -E "^e: |What went wrong|error:|Could not" -A3 build.log | head -80 > errors.txt || true
+          msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' errors.txt)
+          echo "::error title=Build failed::$msg"
 
       - name: Name the APK
         run: cp app/build/outputs/apk/debug/app-debug.apk TripFolder.apk

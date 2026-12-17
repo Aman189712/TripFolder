@@ -203,6 +203,33 @@ object TripDetector {
         return AwaySuggestion(place, streak.first().media.takenMs - PAD_MS)
     }
 
+    /**
+     * Work out where each finished trip was (centre point, city, country) from its
+     * photos' locations, once. Used by the travel map and stats.
+     */
+    fun refreshTripGeo(context: Context) {
+        val now = System.currentTimeMillis()
+        Store.state.value.trips
+            .filter { !it.geoChecked && !it.isFolder && !it.suggested && !it.isRunning(now) && !it.isUpcoming(now) }
+            .forEach { t ->
+                val photos = MediaRepo.forTrip(context, t).filterNot { it.isVideo }
+                val step = maxOf(1, photos.size / 30)
+                val pts = photos.filterIndexed { i, _ -> i % step == 0 }.mapNotNull { MediaRepo.location(context, it) }
+                if (pts.isEmpty()) {
+                    Store.updateTrip(t.id) { it.copy(geoChecked = true) }
+                    return@forEach
+                }
+                // Median is robust to the odd photo taken at the airport back home.
+                val lat = pts.map { it.lat }.sorted()[pts.size / 2]
+                val lng = pts.map { it.lng }.sorted()[pts.size / 2]
+                val (city, country) = Places.cityCountry(context, LatLng(lat, lng))
+                if (country == null) return@forEach // probably offline; try again next time
+                Store.updateTrip(t.id) {
+                    it.copy(centerLat = lat, centerLng = lng, city = city, country = country, geoChecked = true)
+                }
+            }
+    }
+
     /** Give trips started by "you left home" a real name once they contain photos. */
     fun refreshAutoNames(context: Context) {
         Store.state.value.trips.filter { it.autoName }.forEach { t ->

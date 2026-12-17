@@ -114,6 +114,16 @@ object Notifier {
             .setAutoCancel(true),
     )
 
+    fun plannedTripStarted(context: Context, trip: com.tripfolder.app.data.Trip) = post(
+        context, ID_LEFT_HOME + trip.id.hashCode(),
+        NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("${trip.name} starts today!")
+            .setContentText("Every photo you take until it ends goes into the trip. Have fun!")
+            .setContentIntent(openApp(context))
+            .setAutoCancel(true),
+    )
+
     fun tripStarted(context: Context) = post(
         context, ID_LEFT_HOME,
         NotificationCompat.Builder(context, CHANNEL)
@@ -132,7 +142,8 @@ class GeofenceReceiver : BroadcastReceiver() {
         if (event.hasError()) return
         when (event.geofenceTransition) {
             Geofence.GEOFENCE_TRANSITION_EXIT ->
-                if (Store.state.value.activeTrip == null) Notifier.leftHome(context)
+                // No prompt if a trip (started by hand or planned for today) is already running.
+                if (Store.state.value.trips.none { it.isRunning() }) Notifier.leftHome(context)
             Geofence.GEOFENCE_TRANSITION_ENTER ->
                 Store.endActiveTrip()?.let { Notifier.backHome(context, it.name) }
         }
@@ -161,5 +172,6 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Store.init(context)
         HomeGeofence.register(context)
+        Schedules.rescheduleAll(context)
     }
 }

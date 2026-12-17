@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Public
+import com.tripfolder.app.geo.Schedules
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,7 +78,7 @@ import java.time.format.DateTimeFormatter
 private data class TripSummary(val count: Int, val cover: Uri?)
 
 @Composable
-fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenPhotos: () -> Unit) {
+fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenPhotos: () -> Unit, onOpenMap: () -> Unit) {
     val context = LocalContext.current
     val state by Store.state.collectAsState()
     val scan by ScanRunner.progress.collectAsState()
@@ -88,6 +90,8 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
     var summaries by remember { mutableStateOf<Map<String, TripSummary>>(emptyMap()) }
     var showStart by remember { mutableStateOf(false) }
     var showAddPast by remember { mutableStateOf(false) }
+    var showPlan by remember { mutableStateOf(false) }
+    var planName by remember { mutableStateOf<String?>(null) }
     var tipHidden by remember { mutableStateOf(false) }
     var tagsMissing by remember { mutableStateOf(false) }
     val locationOff = remember(resumes) { !Perms.location(context) }
@@ -100,6 +104,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
     LaunchedEffect(resumes, state.home) {
         withContext(Dispatchers.IO) {
             TripDetector.refreshAutoNames(context)
+            TripDetector.refreshTripGeo(context)
             suggestion = TripDetector.checkRecentAway(context)
             // Do recent camera photos carry location tags?
             val recent = MediaRepo.inWindow(context, System.currentTimeMillis() - 30L * 24 * 3600_000, null)
@@ -118,8 +123,12 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
         }
     }
 
-    val active = state.activeTrip
-    val past = state.trips.filter { !it.isActive && !it.suggested }.sortedByDescending { it.startMs }
+    val now = remember(resumes, state.trips) { System.currentTimeMillis() }
+    val running = state.trips.filter { it.isRunning(now) }.sortedByDescending { it.startMs }
+    val active = running.firstOrNull()
+    val upcoming = state.trips.filter { it.isUpcoming(now) }.sortedBy { it.startMs }
+    val past = state.trips.filter { !it.isRunning(now) && !it.isUpcoming(now) && !it.suggested }
+        .sortedWith(compareBy<Trip> { it.isFolder }.thenByDescending { it.startMs })
     val suggested = state.trips.filter { it.suggested }.sortedByDescending { it.startMs }
 
     Scaffold(
@@ -144,6 +153,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
                             Text("Home: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
                         }
                     }
+                    IconButton(onClick = onOpenMap) { Icon(Icons.Filled.Public, "Travel map and stats") }
                     IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
                 }
             }
@@ -232,10 +242,16 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
                 }
             }
 
-            if (active != null) {
+            items(running, key = { "live" + it.id }) { t ->
+                TripCard(t, summaries[t.id], live = true, onClick = { onOpenTrip(t.id) })
+            }
+
+            if (upcoming.isNotEmpty()) {
                 item {
-                    TripCard(active, summaries[active.id], live = true, onClick = { onOpenTrip(active.id) })
+                    Text("Coming up", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
                 }
+                items(upcoming, key = { "up" + it.id }) { t -> UpcomingCard(t, onClick = { onOpenTrip(t.id) }) }
             }
 
             if (past.isEmpty() && active == null && scan?.finished != false) {
@@ -267,15 +283,40 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
                 TripCard(t, summaries[t.id], live = false, onClick = { onOpenTrip(t.id) })
             }
             item {
-                TextButton(onClick = { showAddPast = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("+ Add a past trip by its dates")
+                Column(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { showPlan = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("+ Plan an upcoming trip")
+                    }
+                    TextButton(onClick = { showAddPast = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("+ Add a past trip by its dates")
+                    }
                 }
             }
             item { Spacer(Modifier.padding(40.dp)) }
         }
     }
 
-    if (showAddPast) AddPastTripDialog(onDismiss = { showAddPast = false }) { start, end ->
+    if (showPlan) PlanTripDialog(
+        onDismiss = { showPlan = false },
+        onNext = { name -> showPlan = false; planName = name },
+    )
+    planName?.let { name ->
+        DateRangeDialog(
+            title = "When is ${name.ifBlank { "the trip" }}?",
+            confirm = "Plan trip",
+            onDismiss = { planName = null },
+        ) { start, end ->
+            val trip = Trip(
+                name = name.ifBlank { "Trip · ${TripDetector.rangeLabel(start, end)}" },
+                startMs = start, endMs = end, source = TripSource.SCHEDULED, autoName = name.isBlank(),
+            )
+            Store.update { s -> s.copy(trips = s.trips + trip) }
+            Schedules.schedule(context, trip)
+            planName = null
+        }
+    }
+
+    if (showAddPast) DateRangeDialog(title = "When was the trip?", confirm = "Add trip", onDismiss = { showAddPast = false }) { start, end ->
         Store.update { s ->
             s.copy(trips = s.trips + Trip(
                 name = "Trip · ${TripDetector.rangeLabel(start, end)}",
@@ -389,7 +430,7 @@ private fun SuggestionCard(t: Trip, summary: TripSummary?, onOpen: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddPastTripDialog(onDismiss: () -> Unit, onAdd: (startMs: Long, endMs: Long) -> Unit) {
+private fun DateRangeDialog(title: String, confirm: String, onDismiss: () -> Unit, onAdd: (startMs: Long, endMs: Long) -> Unit) {
     val picker = rememberDateRangePickerState()
     DatePickerDialog(
         onDismissRequest = onDismiss,
@@ -406,14 +447,54 @@ private fun AddPastTripDialog(onDismiss: () -> Unit, onAdd: (startMs: Long, endM
                     val end = b.plusDays(1).atTime(4, 0).atZone(zone).toInstant().toEpochMilli()
                     onAdd(start, end)
                 },
-            ) { Text("Add trip") }
+            ) { Text(confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     ) {
         DateRangePicker(
             state = picker,
-            title = { Text("When was the trip?", Modifier.padding(start = 24.dp, top = 16.dp)) },
+            title = { Text(title, Modifier.padding(start = 24.dp, top = 16.dp)) },
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+
+@Composable
+private fun PlanTripDialog(onDismiss: () -> Unit, onNext: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Plan a trip") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Pick the dates and every photo you take during them goes into the trip, even if you forget to open the app. We'll remind you when it starts.")
+                OutlinedTextField(name, { name = it }, label = { Text("Trip name (optional)") },
+                    placeholder = { Text("e.g. Goa with college gang") }, singleLine = true)
+            }
+        },
+        confirmButton = { Button(onClick = { onNext(name.trim()) }) { Text("Choose dates") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun UpcomingCard(t: Trip, onClick: () -> Unit) {
+    val days = java.time.temporal.ChronoUnit.DAYS.between(
+        java.time.LocalDate.now(), Instant.ofEpochMilli(t.startMs).atZone(ZoneId.systemDefault()).toLocalDate(),
+    )
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Luggage, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text(t.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(dateRange(t), style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(
+                when (days) { 0L -> "Today"; 1L -> "Tomorrow"; else -> "In $days days" },
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }

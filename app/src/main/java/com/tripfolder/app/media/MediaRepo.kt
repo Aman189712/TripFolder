@@ -26,7 +26,7 @@ object MediaRepo {
 
     fun isNoise(path: String): Boolean {
         val p = path.lowercase()
-        return "screenshot" in p || "screenrecord" in p || "screen_record" in p || MESSAGING.any { it in p }
+        return "tripfolder highlights" in p || "screenshot" in p || "screenrecord" in p || "screen_record" in p || MESSAGING.any { it in p }
     }
 
     /**
