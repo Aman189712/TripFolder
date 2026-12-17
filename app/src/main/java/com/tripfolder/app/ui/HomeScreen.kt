@@ -1,8 +1,11 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.tripfolder.app.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,6 +96,20 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
     var showPlan by remember { mutableStateOf(false) }
     var planName by remember { mutableStateOf<String?>(null) }
     var placeFor by remember { mutableStateOf<Trip?>(null) }
+    var menuFor by remember { mutableStateOf<Trip?>(null) }
+    var renameFor by remember { mutableStateOf<Trip?>(null) }
+    val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
+    val deleted by Store.recentlyDeleted.collectAsState()
+    LaunchedEffect(deleted) {
+        val t = deleted ?: return@LaunchedEffect
+        val r = snackbar.showSnackbar("Deleted \"${t.name}\". Your photos are still in your gallery.",
+            actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Long)
+        if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+            Store.restoreTrip(t)
+            if (t.source == TripSource.SCHEDULED) Schedules.schedule(context, t)
+        }
+        Store.recentlyDeleted.value = null
+    }
     var tipHidden by remember { mutableStateOf(false) }
     var tagsMissing by remember { mutableStateOf(false) }
     val locationOff = remember(resumes) { !Perms.location(context) }
@@ -133,6 +150,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
     val suggested = state.trips.filter { it.suggested }.sortedByDescending { it.startMs }
 
     Scaffold(
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbar) },
         floatingActionButton = {
             if (active == null) ExtendedFloatingActionButton(
                 onClick = { showStart = true },
@@ -153,6 +171,8 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
                         state.home?.label?.let {
                             Text("Home: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
                         }
+                        if (state.trips.isNotEmpty()) Text("Long-press a trip to rename or delete it",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                     }
                     IconButton(onClick = onOpenMap) { Icon(Icons.Filled.Public, "Travel map and stats") }
                     IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
@@ -244,7 +264,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
             }
 
             items(running, key = { "live" + it.id }) { t ->
-                TripCard(t, summaries[t.id], live = true, onClick = { onOpenTrip(t.id) })
+                TripCard(t, summaries[t.id], live = true, onClick = { onOpenTrip(t.id) }, onLongClick = { menuFor = t })
             }
 
             if (upcoming.isNotEmpty()) {
@@ -252,7 +272,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
                     Text("Coming up", style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
                 }
-                items(upcoming, key = { "up" + it.id }) { t -> UpcomingCard(t, onClick = { onOpenTrip(t.id) }) }
+                items(upcoming, key = { "up" + it.id }) { t -> UpcomingCard(t, onClick = { onOpenTrip(t.id) }, onLongClick = { menuFor = t }) }
             }
 
             if (past.isEmpty() && active == null && scan?.finished != false) {
@@ -284,7 +304,7 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
             }
 
             items(past, key = { it.id }) { t ->
-                TripCard(t, summaries[t.id], live = false, onClick = { onOpenTrip(t.id) })
+                TripCard(t, summaries[t.id], live = false, onClick = { onOpenTrip(t.id) }, onLongClick = { menuFor = t })
             }
             item {
                 Column(Modifier.fillMaxWidth()) {
@@ -298,6 +318,47 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
             }
             item { Spacer(Modifier.padding(40.dp)) }
         }
+    }
+
+    menuFor?.let { t ->
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            title = { Text(t.name) },
+            text = {
+                Column {
+                    TextButton(onClick = { menuFor = null; onOpenTrip(t.id) }, modifier = Modifier.fillMaxWidth()) { Text("Open") }
+                    TextButton(onClick = { menuFor = null; renameFor = t }, modifier = Modifier.fillMaxWidth()) { Text("Rename") }
+                    if (!t.isFolder) TextButton(onClick = { menuFor = null; placeFor = t }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (t.city == null) "Set where it was" else "Change place")
+                    }
+                    TextButton(onClick = {
+                        menuFor = null
+                        Schedules.cancel(context, t)
+                        Store.deleteTrip(t.id)
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (t.isFolder) "Delete folder" else "Delete trip (not a trip)", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { menuFor = null }) { Text("Cancel") } },
+        )
+    }
+
+    renameFor?.let { t ->
+        var name by remember(t.id) { mutableStateOf(t.name) }
+        AlertDialog(
+            onDismissRequest = { renameFor = null },
+            title = { Text(if (t.isFolder) "Rename folder" else "Rename trip") },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+            confirmButton = {
+                Button(onClick = {
+                    if (name.isNotBlank()) Store.updateTrip(t.id) { it.copy(name = name.trim(), autoName = false) }
+                    renameFor = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("Cancel") } },
+        )
     }
 
     placeFor?.let { t ->
@@ -345,9 +406,9 @@ fun HomeScreen(onOpenTrip: (String) -> Unit, onOpenSettings: () -> Unit, onOpenP
 }
 
 @Composable
-private fun TripCard(t: Trip, summary: TripSummary?, live: Boolean, onClick: () -> Unit) {
+private fun TripCard(t: Trip, summary: TripSummary?, live: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     Card(
-        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(18.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -491,11 +552,11 @@ private fun PlanTripDialog(onDismiss: () -> Unit, onNext: (String) -> Unit) {
 }
 
 @Composable
-private fun UpcomingCard(t: Trip, onClick: () -> Unit) {
+private fun UpcomingCard(t: Trip, onClick: () -> Unit, onLongClick: () -> Unit) {
     val days = java.time.temporal.ChronoUnit.DAYS.between(
         java.time.LocalDate.now(), Instant.ofEpochMilli(t.startMs).atZone(ZoneId.systemDefault()).toLocalDate(),
     )
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(18.dp),
+    Card(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick), shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Luggage, null, tint = MaterialTheme.colorScheme.primary)

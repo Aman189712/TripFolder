@@ -76,7 +76,11 @@ object TripDetector {
 
         val state = Store.state.value
         val taken = state.trips.map { it.startMs to (it.endMs ?: Long.MAX_VALUE) }.toMutableList()
-        fun free(a: Long, b: Long) = taken.none { (s, e) -> s < b && a < e } && "$a-$b" !in state.dismissed
+        // Dates the user deleted or said "not a trip" to: never suggest anything overlapping them again.
+        val dismissedRanges = state.dismissed.mapNotNull { k ->
+            k.split("-").takeIf { it.size == 2 }?.let { (x, y) -> x.toLongOrNull()?.let { a -> y.toLongOrNull()?.let { b -> a to b } } }
+        }
+        fun free(a: Long, b: Long) = taken.none { (s, e) -> s < b && a < e } && dismissedRanges.none { (s, e) -> s < b && a < e }
 
         // 1. GPS trips.
         val gpsTrips = ArrayList<Trip>()
@@ -84,7 +88,7 @@ object TripDetector {
             val homePt = LatLng(h.lat, h.lng)
             val groups = mutableListOf<MutableList<Located>>()
             var current = mutableListOf<Located>()
-            for (p in located) {
+            for (p in located.filter { it.media.hasTakenDate }) {
                 val away = distanceKm(p.at, homePt) > AWAY_KM
                 val last = current.lastOrNull()
                 if (!away || (last != null && p.media.takenMs - last.media.takenMs > MAX_GAP_MS)) {
@@ -129,8 +133,11 @@ object TripDetector {
      * Days where the user took far more photos than on a normal day, merged into
      * ranges (a one-day quiet gap is allowed inside a trip).
      */
-    fun burstRanges(photos: List<Media>): List<Pair<Long, Long>> {
-        val byDay = photos.groupBy { dayOf(it.takenMs) }
+    fun burstRanges(all: List<Media>): List<Pair<Long, Long>> {
+        // Files with no real "date taken" (common after restoring a backup) would all pile up
+        // on the day they were copied, so leave them out.
+        val photos = all.filter { it.hasTakenDate }
+        val byDay = photos.groupBy { dayOf(it.takenMs) }.filterValues { !looksLikeImport(it) }
         if (byDay.size < 7) return emptyList() // not enough history to know what "normal" is
         val sorted = byDay.values.map { it.size }.sorted()
         val median = sorted[sorted.size / 2]
@@ -150,6 +157,22 @@ object TripDetector {
                 val media = byDay.filterKeys { it in inRange }.values.flatten()
                 media.minOf { it.takenMs } - PAD_MS to media.maxOf { it.takenMs } + PAD_MS
             }
+    }
+
+    /**
+     * A day where a big share of the photos were "taken" within the same few minutes
+     * is almost certainly a backup restore or a bulk copy, not a day out.
+     */
+    private fun looksLikeImport(day: List<Media>): Boolean {
+        if (day.size < 80) return false
+        val times = day.map { it.takenMs }.sorted()
+        val window = 10 * 60_000L
+        var best = 0; var j = 0
+        for (i in times.indices) {
+            while (times[i] - times[j] > window) j++
+            best = maxOf(best, i - j + 1)
+        }
+        return best >= 150 || best * 10 >= day.size * 6
     }
 
     fun rangeLabel(a: Long, b: Long): String {
@@ -190,7 +213,8 @@ object TripDetector {
         val home = s.home ?: return null
         if (s.activeTrip != null || System.currentTimeMillis() < s.awayPromptSnoozedUntil) return null
         val since = System.currentTimeMillis() - 3 * 24 * 3600_000L
-        val recent = MediaRepo.inWindow(context, since, null).filterNot { it.isVideo }.takeLast(40)
+        // Skip undated files: restored backups would look like "photos taken today, far away".
+        val recent = MediaRepo.inWindow(context, since, null).filter { !it.isVideo && it.hasTakenDate }.takeLast(40)
         val homePt = LatLng(home.lat, home.lng)
         val located = recent.mapNotNull { m -> MediaRepo.location(context, m)?.let { Located(m, it) } }
         val newest = located.lastOrNull() ?: return null

@@ -16,6 +16,8 @@ data class Media(
     val path: String,
     val displayName: String,
     val mime: String,
+    /** False when the file had no "date taken" and we fell back to when it was copied onto the phone. */
+    val hasTakenDate: Boolean = true,
 )
 
 data class LatLng(val lat: Double, val lng: Double)
@@ -108,6 +110,7 @@ object MediaRepo {
                         uri = ContentUris.withAppendedId(base, id),
                         isVideo = video,
                         takenMs = if (taken > 0) taken else c.getLong(iAdded) * 1000,
+                        hasTakenDate = taken > 0,
                         path = (c.getString(iPath) ?: "") + "/" + (c.getString(iBucket) ?: ""),
                         displayName = c.getString(iName) ?: "$id",
                         mime = c.getString(iMime) ?: if (video) "video/*" else "image/*",

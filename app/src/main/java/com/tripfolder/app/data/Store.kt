@@ -70,6 +70,9 @@ object Store {
     val state: StateFlow<AppState> = _state.asStateFlow()
     private var file: File? = null
 
+    /** The last trip deleted, so the home screen can offer Undo. */
+    val recentlyDeleted = MutableStateFlow<Trip?>(null)
+
     @Synchronized
     fun init(context: Context) {
         if (file != null) return
@@ -128,7 +131,21 @@ object Store {
         s.copy(trips = s.trips.map { t -> if (t.isRunning(p.ms)) t.copy(track = (t.track + p).takeLast(1000)) else t })
     }
 
-    fun deleteTrip(id: String) = update { s -> s.copy(trips = s.trips.filterNot { it.id == id }) }
+    /** Deletes a trip and remembers its dates, so "look for past trips" won't bring it back. */
+    fun deleteTrip(id: String) = update { s ->
+        val t = s.trips.firstOrNull { it.id == id }
+        recentlyDeleted.value = t
+        val remember = t != null && !t.isFolder && t.endMs != null
+        s.copy(
+            trips = s.trips.filterNot { it.id == id },
+            dismissed = if (remember) s.dismissed + "${t!!.startMs}-${t.endMs}" else s.dismissed,
+        )
+    }
+
+    /** Puts back a trip deleted by mistake (the Undo button). */
+    fun restoreTrip(t: Trip) = update { s ->
+        s.copy(trips = s.trips.filterNot { it.id == t.id } + t, dismissed = s.dismissed - "${t.startMs}-${t.endMs}")
+    }
 
     /** "Not a trip" on a suggestion: remove it and never suggest that range again. */
     fun dismissSuggestion(t: Trip) = update { s ->
