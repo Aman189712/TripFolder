@@ -26,10 +26,27 @@ object MediaRepo {
 
     private val MESSAGING = listOf("whatsapp", "telegram", "signal", "instagram", "snapchat", "messenger")
 
-    fun isNoise(path: String): Boolean {
+    fun isScreenshotOrOurs(path: String): Boolean {
         val p = path.lowercase()
-        return "tripfolder highlights" in p || "screenshot" in p || "screenrecord" in p || "screen_record" in p || MESSAGING.any { it in p }
+        return "tripfolder highlights" in p || "screenshot" in p || "screenrecord" in p || "screen_record" in p
     }
+
+    /** Came in through a chat app (WhatsApp, Telegram…) rather than this phone's camera. */
+    fun isReceived(path: String): Boolean {
+        val p = path.lowercase()
+        return MESSAGING.any { it in p }
+    }
+
+    /** Never for the past-trip scan: screenshots and anything received from others. */
+    fun isNoise(path: String): Boolean = isScreenshotOrOurs(path) || isReceived(path)
+
+    /**
+     * For trips: screenshots are out. Received photos are in only if they still carry their
+     * real "date taken" (sent as a WhatsApp document, Quick Share, Drive…). WhatsApp's normal
+     * sending strips that date, and those go through the "Photos friends sent" review instead.
+     */
+    fun belongsByDate(m: Media): Boolean =
+        !isScreenshotOrOurs(m.path) && (!isReceived(m.path) || m.hasTakenDate)
 
     /**
      * Photos and videos taken between [startMs] and [endMs] (null = now), oldest first.
@@ -47,9 +64,25 @@ object MediaRepo {
             (startMs / 1000).toString(), (end / 1000).toString(),
         )
         return query(context, sel, args)
-            .filterNot { isNoise(it.path) || it.id in excluded }
+            .filter { belongsByDate(it) && it.id !in excluded }
             .sortedBy { it.takenMs }
     }
+
+    /**
+     * Photos that arrived through chat apps (or downloads) without their original date,
+     * between [fromMs] and [toMs]. Candidates for "Photos friends sent".
+     */
+    fun receivedBetween(context: Context, fromMs: Long, toMs: Long): List<Media> =
+        query(
+            context,
+            "(${FileColumns.MEDIA_TYPE} = ? OR ${FileColumns.MEDIA_TYPE} = ?) AND ${FileColumns.DATE_ADDED} >= ? AND ${FileColumns.DATE_ADDED} < ?",
+            arrayOf(
+                FileColumns.MEDIA_TYPE_IMAGE.toString(), FileColumns.MEDIA_TYPE_VIDEO.toString(),
+                (fromMs / 1000).toString(), (toMs / 1000).toString(),
+            ),
+        ).filter { !it.hasTakenDate && (isReceived(it.path) || "download" in it.path.lowercase() || "bluetooth" in it.path.lowercase()) }
+            .filterNot { isScreenshotOrOurs(it.path) }
+            .sortedBy { it.takenMs }
 
     /** Everything in a trip or folder: photos inside its dates plus ones added by hand, oldest first. */
     fun forTrip(context: Context, t: com.tripfolder.app.data.Trip): List<Media> {

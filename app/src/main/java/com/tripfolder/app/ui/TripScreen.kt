@@ -113,9 +113,27 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
     LaunchedEffect(trip, resumes) {
         media = withContext(Dispatchers.IO) { MediaRepo.forTrip(context, trip) }
     }
-    val days = remember(media) { groupDays(media.orEmpty()) }
+    // Photos added from outside the trip's dates (mostly friends' photos whose date WhatsApp
+    // removed) get their own section instead of creating odd extra days.
+    fun inDates(m: Media) = trip.isFolder || (m.takenMs >= trip.startMs && m.takenMs < (trip.endMs ?: Long.MAX_VALUE))
+    val days = remember(media, trip.startMs, trip.endMs) { groupDays(media.orEmpty().filter { inDates(it) }) }
+    val friends = remember(media, trip.startMs, trip.endMs) { media.orEmpty().filterNot { inDates(it) } }
     // The viewer swipes through the trip in the same order the timeline shows it.
-    val ordered = remember(days) { days.flatMap { d -> listOf(d.cover) + d.media.filter { it.id != d.cover.id } } }
+    val ordered = remember(days, friends) { days.flatMap { d -> listOf(d.cover) + d.media.filter { it.id != d.cover.id } } + friends }
+
+    // Photos that arrived from friends during the trip or the week after, not yet reviewed.
+    var received by remember { mutableStateOf<List<Media>>(emptyList()) }
+    var reviewing by remember { mutableStateOf(false) }
+    LaunchedEffect(trip, media) {
+        val list = media ?: return@LaunchedEffect
+        if (trip.isFolder || trip.startMs > System.currentTimeMillis()) { received = emptyList(); return@LaunchedEffect }
+        val inTrip = list.map { it.id }.toSet()
+        val until = minOf(System.currentTimeMillis(), (trip.endMs ?: System.currentTimeMillis()) + 7L * 24 * 3600_000)
+        received = withContext(Dispatchers.IO) {
+            MediaRepo.receivedBetween(context, trip.startMs, until)
+                .filter { it.id !in inTrip && it.id !in trip.excluded }
+        }
+    }
 
     // Place names per day, filled in as they are looked up.
     val places = remember { mutableStateMapOf<String, String>() }
@@ -251,6 +269,9 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                         color = MaterialTheme.colorScheme.outline,
                     )
                     OutlinedButton(onClick = onAddPhotos) { Text("Add photos") }
+                    if (received.isNotEmpty()) Button(onClick = { reviewing = true }) {
+                        Text("Review ${received.size} photos friends sent")
+                    }
                 }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
@@ -259,6 +280,30 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (received.isNotEmpty()) {
+                        item(key = "received", span = { GridItemSpan(maxLineSpan) }) {
+                            androidx.compose.material3.Card(
+                                Modifier.fillMaxWidth().padding(8.dp),
+                                colors = androidx.compose.material3.CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer),
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Photos friends sent?", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "${received.size} photo${if (received.size == 1) "" else "s"} arrived on WhatsApp or other apps " +
+                                            "during this trip or the week after. Pick the ones from this trip.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { reviewing = true }) { Text("Review") }
+                                        TextButton(onClick = {
+                                            Store.updateTrip(trip.id) { it.copy(excluded = it.excluded + received.map { m -> m.id }) }
+                                        }) { Text("None are from it") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (!trip.isFolder && trip.city == null && !trip.isRunning()) {
                         item(key = "where", span = { GridItemSpan(maxLineSpan) }) {
                             androidx.compose.material3.Card(
@@ -304,9 +349,36 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                             )
                         }
                     }
+                    if (friends.isNotEmpty()) {
+                        item(key = "friends", span = { GridItemSpan(maxLineSpan) }) {
+                            Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 22.dp, bottom = 8.dp)) {
+                                Text("Shared by friends", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text("${friends.size} photos · their original dates weren't kept, so they're shown here",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        items(friends, key = { "f" + it.id }) { m ->
+                            Thumb(
+                                m, m.id in selected, selecting, Modifier.aspectRatio(1f),
+                                onClick = { if (selecting) toggle(m) else viewerIndex = ordered.indexOf(m) },
+                                onLongClick = { toggle(m) },
+                            )
+                        }
+                    }
                 }
             }
         }
+
+        if (reviewing) ReceivedReview(
+            candidates = received,
+            tripName = trip.name,
+            onClose = { reviewing = false },
+            onDone = { add, hide ->
+                Store.updateTrip(trip.id) { it.copy(included = it.included + add, excluded = it.excluded + hide) }
+                if (add.isNotEmpty()) Toast.makeText(context, "Added ${add.size} to ${trip.name}", Toast.LENGTH_SHORT).show()
+                reviewing = false
+            },
+        )
 
         viewerIndex?.let { i ->
             ViewerScreen(
