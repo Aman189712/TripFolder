@@ -124,14 +124,24 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
     // Photos that arrived from friends during the trip or the week after, not yet reviewed.
     var received by remember { mutableStateOf<List<Media>>(emptyList()) }
     var reviewing by remember { mutableStateOf(false) }
-    LaunchedEffect(trip, media) {
+    var lookFurther by remember { mutableStateOf(false) } // menu: search a month after the trip, not a week
+    LaunchedEffect(trip, media, lookFurther) {
         val list = media ?: return@LaunchedEffect
         if (trip.isFolder || trip.startMs > System.currentTimeMillis()) { received = emptyList(); return@LaunchedEffect }
         val inTrip = list.map { it.id }.toSet()
-        val until = minOf(System.currentTimeMillis(), (trip.endMs ?: System.currentTimeMillis()) + 7L * 24 * 3600_000)
+        val days = if (lookFurther) 30L else 7L
+        val until = minOf(System.currentTimeMillis(), (trip.endMs ?: System.currentTimeMillis()) + days * 24 * 3600_000)
         received = withContext(Dispatchers.IO) {
             MediaRepo.receivedBetween(context, trip.startMs, until)
                 .filter { it.id !in inTrip && it.id !in trip.excluded }
+        }
+        if (lookFurther) {
+            lookFurther = false
+            if (received.isEmpty()) Toast.makeText(
+                context,
+                "No new photos from WhatsApp or other apps arrived between ${fmtDate(trip.startMs)} and ${fmtDate(until)}.",
+                Toast.LENGTH_LONG,
+            ).show() else reviewing = true
         }
     }
 
@@ -229,6 +239,10 @@ fun TripScreen(trip: Trip, onBack: () -> Unit, onAddPhotos: () -> Unit) {
                             if (!trip.isFolder) DropdownMenuItem(
                                 text = { Text(if (trip.city == null) "Set where this trip was" else "Change place (${trip.city})") },
                                 onClick = { menu = false; placeOpen = true },
+                            )
+                            if (!trip.isFolder) DropdownMenuItem(
+                                text = { Text("Find photos friends sent") },
+                                onClick = { menu = false; lookFurther = true },
                             )
                             DropdownMenuItem(
                                 text = { Text("Make highlights (collage or video)") },

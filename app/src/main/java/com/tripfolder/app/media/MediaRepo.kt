@@ -37,6 +37,22 @@ object MediaRepo {
         return MESSAGING.any { it in p }
     }
 
+    private val WHATSAPP_NAME = Regex("""-WA\d+""", RegexOption.IGNORE_CASE)
+
+    /** Arrived from someone else: chat apps, downloads, Bluetooth. */
+    fun isFromOthers(path: String): Boolean {
+        val p = path.lowercase()
+        return isReceived(p) || "download" in p || "bluetooth" in p
+    }
+
+    /**
+     * For received files, Android often fills "date taken" with the time the file was saved,
+     * i.e. when it arrived. Treat that as no date. WhatsApp's normal sending (files named
+     * like IMG-20261216-WA0012) always strips the real date.
+     */
+    private fun looksUndated(name: String, takenMs: Long, modifiedMs: Long): Boolean =
+        WHATSAPP_NAME.containsMatchIn(name) || kotlin.math.abs(takenMs - modifiedMs) < 3 * 60_000L
+
     /** Never for the past-trip scan: screenshots and anything received from others. */
     fun isNoise(path: String): Boolean = isScreenshotOrOurs(path) || isReceived(path)
 
@@ -80,7 +96,7 @@ object MediaRepo {
                 FileColumns.MEDIA_TYPE_IMAGE.toString(), FileColumns.MEDIA_TYPE_VIDEO.toString(),
                 (fromMs / 1000).toString(), (toMs / 1000).toString(),
             ),
-        ).filter { !it.hasTakenDate && (isReceived(it.path) || "download" in it.path.lowercase() || "bluetooth" in it.path.lowercase()) }
+        ).filter { !it.hasTakenDate && isFromOthers(it.path) }
             .filterNot { isScreenshotOrOurs(it.path) }
             .sortedBy { it.takenMs }
 
@@ -119,6 +135,7 @@ object MediaRepo {
             FileColumns._ID, FileColumns.MEDIA_TYPE, FileColumns.DATE_TAKEN, FileColumns.DATE_ADDED,
             FileColumns.RELATIVE_PATH, FileColumns.BUCKET_DISPLAY_NAME, FileColumns.DISPLAY_NAME,
             FileColumns.MIME_TYPE,
+            FileColumns.DATE_MODIFIED,
         )
         val out = ArrayList<Media>()
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -132,10 +149,14 @@ object MediaRepo {
                 val iBucket = c.getColumnIndexOrThrow(FileColumns.BUCKET_DISPLAY_NAME)
                 val iName = c.getColumnIndexOrThrow(FileColumns.DISPLAY_NAME)
                 val iMime = c.getColumnIndexOrThrow(FileColumns.MIME_TYPE)
+                val iModified = c.getColumnIndexOrThrow(FileColumns.DATE_MODIFIED)
                 while (c.moveToNext()) {
                     val id = c.getLong(iId)
                     val video = c.getInt(iType) == FileColumns.MEDIA_TYPE_VIDEO
                     val taken = if (c.isNull(iTaken)) 0L else c.getLong(iTaken)
+                    val relPath = (c.getString(iPath) ?: "") + "/" + (c.getString(iBucket) ?: "")
+                    val name = c.getString(iName) ?: ""
+                    val modifiedMs = c.getLong(iModified) * 1000
                     val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                     else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                     out += Media(
@@ -143,7 +164,7 @@ object MediaRepo {
                         uri = ContentUris.withAppendedId(base, id),
                         isVideo = video,
                         takenMs = if (taken > 0) taken else c.getLong(iAdded) * 1000,
-                        hasTakenDate = taken > 0,
+                        hasTakenDate = taken > 0 && !(isFromOthers(relPath) && looksUndated(name, taken, modifiedMs)),
                         path = (c.getString(iPath) ?: "") + "/" + (c.getString(iBucket) ?: ""),
                         displayName = c.getString(iName) ?: "$id",
                         mime = c.getString(iMime) ?: if (video) "video/*" else "image/*",
